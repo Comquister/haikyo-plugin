@@ -68,11 +68,128 @@ link:
 # Arbitrary parameters under 'params' are declared by each mod (e.g. zoom.max_factor).
 # By default, empty rules so server owners manually define their mod policies.
 mods:
+  # Base rules per mod id (allow | block | limit). Example (mods v2, see docs/configuration.md):
+  #
+  # rules:
+  #   jei:    { action: allow, params: { cheat: creative } }
+  #   map:    { action: allow, params: { cave_mode: true } }
+  #   replay: { action: allow, params: { voice: all, notify: true } }
+  #   lod:    { action: allow, params: { server: false, max_distance: 256 } }
   rules: {}
-  # Example server-enhanced optional mod (haikyo:mod/waypoints, cap waypoints@1).
+
+  # Permission tiers, applied in order after the world overrides; the last matching tier wins field by
+  # field (only the params it lists). Tier permissions are declared with default: false (ops do not get
+  # them implicitly). Example:
+  #
+  # tiers:
+  #   - permission: haikyo.tier.vip
+  #     rules:
+  #       lod: { params: { server: true, server_radius: 256, server_rate_kbps: 2048 } }
+  #   - permission: haikyo.admin
+  #     rules:
+  #       jei: { params: { cheat: server, admin_tools: true } }
+  #       map: { params: { teleport: server } }
+  tiers: []
+
+  # Per-world overrides (Bukkit world name or dimension key), applied before the tiers. Example:
+  #
+  # worlds:
+  #   world_pvp:
+  #     map: { params: { fair_play: true } }
+  #     replay: { action: block, reason: "No recording in the arena" }
+  worlds: {}
+
+  # Example server-enhanced optional mod (haikyo:mod/waypoints, cap waypoints@1). Legacy; map@1 below
+  # is the full map endpoint.
   waypoints:
     enabled: false
     markers: []
+
+  # JEI endpoint (haikyo:mod/jei, jei@1). Gated by the jei rule and permissions:
+  # haikyo.jei.give (cheat: server) and haikyo.jei.admin.<action> (admin_tools).
+  jei:
+    enabled: true
+    # Hard server cap for one give, whatever the rule's max_give says.
+    max_give_cap: 2304
+    # Highest enchantment level accepted in a give request.
+    max_enchant_level: 10
+    # Admin tab buttons offered to players with haikyo.jei.admin.<action>.
+    admin_actions: [time, weather, gamemode, heal, tp_spawn, clear_inventory]
+    # Extra "Server info" pages on an item's recipe screen.
+    info: []
+    #  - item: minecraft:diamond
+    #    lines: ["Sold at /shop for $100"]
+    # Custom server recipes shown in a "Server" category (same JSON as the jei@1 "recipes" message).
+    recipes: []
+    #  - id: "srv:legendary_sword"
+    #    type: crafting_shaped
+    #    pattern: ["D", "D", "S"]
+    #    key: { D: "minecraft:diamond", S: "minecraft:stick" }
+    #    result: { id: "minecraft:diamond_sword", count: 1, name: "Legendary Sword" }
+    messages_per_second: 8
+
+  # Map endpoint (haikyo:mod/map, map@1): server markers/areas, shared drawings, teleport, share, pings.
+  map:
+    enabled: true
+    # Server markers/areas; also manageable with /haikyo map marker|area and the HaikyoModsApi.
+    markers: []
+    #  - { id: spawn, name: "Spawn", world: "minecraft:overworld", x: 0, y: 64, z: 0, color: "#FFAA00" }
+    areas: []
+    #  - { id: safezone, name: "Safe zone", world: "minecraft:overworld", color: "#33CC66", fill: true,
+    #      points: [[-50, -50], [50, -50], [50, 50], [-50, 50]] }
+    teleport:
+      # Needs map.teleport: server in the rule and haikyo.map.teleport.
+      cooldown_seconds: 30
+      # XP levels charged per map teleport (0 = free; creative players are never charged).
+      cost_levels: 0
+    drawings:
+      max_per_player: 64
+      max_per_world: 256
+      # Largest single drawing JSON accepted from a client.
+      max_bytes: 4096
+    pings:
+      # team (scoreboard team) | world | off
+      scope: team
+      # Max distance in blocks to receive a ping (0 = unlimited).
+      range: 0
+    share:
+      enabled: true
+      # Max distance in blocks to see a shared waypoint in chat (0 = everyone in the world).
+      range: 0
+    messages_per_second: 10
+
+  # Replay endpoint (haikyo:mod/replay, replay@1).
+  replay:
+    enabled: true
+    # Who is told when someone starts/stops recording (rule param notify: true): nearby | all
+    notify_scope: nearby
+    notify_radius: 64
+    # Log recording start/stop to the console.
+    log: true
+    # Timeline markers sent to recording players.
+    markers: { kills: true, deaths: true, advancements: false }
+
+  # Server-side LOD (haikyo:mod/lod, lod@1). Only served to players whose effective lod rule has
+  # server: true. Cache: plugins/Haikyo/lod/<world>/.
+  lod:
+    enabled: true
+    # Pre-generate already generated chunks around the spawn at startup.
+    pregenerate: false
+    # Radius in chunks for the startup pre-generation (also /haikyo lod pregen <world> <radius>).
+    pregenerate_radius: 512
+    # Voxelizer worker threads (restart to change).
+    threads: 2
+    # Detail levels offered to clients (level 0 = 32^3 blocks per section).
+    levels: 5
+    memory_cache_mb: 64
+    # Chunk loads in flight at once (never generates new terrain).
+    max_chunk_loads: 8
+    max_queue_per_player: 4096
+    max_inflight_per_player: 8
+    max_pending: 4096
+    busy_retry_ms: 2000
+    # How often block changes are re-voxelized and announced with "have".
+    invalidate_seconds: 5
 
 # Integrated anticheat trust & check relaxation settings.
 anticheat:

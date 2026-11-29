@@ -20,6 +20,8 @@ package dev.haikyo.core.config;
 import dev.haikyo.core.admin.ScreenshotDeliveryService;
 import dev.haikyo.core.crypto.ServerAddressNormalizer;
 import dev.haikyo.core.mods.ModRule;
+import dev.haikyo.core.mods.ModRulesConfig;
+import dev.haikyo.core.mods.ModsV2Config;
 import dev.haikyo.core.trust.AnticheatCheckTable;
 import dev.haikyo.core.trust.CheckPolicy;
 import dev.haikyo.core.util.Java8Compat;
@@ -72,6 +74,8 @@ public final class HaikyoConfig {
     private final AdminConfig admin;
     private final VoiceConfig voice;
     private final PermissionsConfig permissions;
+    private final ModRulesConfig modRulesConfig;
+    private final ModsV2Config modsV2;
 
     public HaikyoConfig(
             String language,
@@ -104,6 +108,55 @@ public final class HaikyoConfig {
             VoiceConfig voice,
             PermissionsConfig permissions
     ) {
+        this(
+                language, configuredRole, serverAddress, serverId, downloadUrl,
+                requireHaikyo, attestationTimeoutSeconds, consentScopes,
+                attestationPublicKeys, revokedVersions, requireNoAgent,
+                reportIntervalMinSeconds, reportIntervalMaxSeconds,
+                linkSharedSecret, linkSessionTtlSeconds, linkSyncRequiresToProxy,
+                linkAcceptBackendRequiresSync, modRules, waypointsEnabled,
+                waypointMarkers, samplingFraction, promoteSuspectToRequire,
+                useInputTelemetry, checkTable, genericAdapterEnabled,
+                genericCommandPatterns, admin, voice, permissions,
+                new ModRulesConfig(modRules, null, null), ModsV2Config.defaults()
+        );
+    }
+
+    public HaikyoConfig(
+            String language,
+            String configuredRole,
+            String serverAddress,
+            String serverId,
+            String downloadUrl,
+            boolean requireHaikyo,
+            int attestationTimeoutSeconds,
+            List<String> consentScopes,
+            Map<String, String> attestationPublicKeys,
+            Set<String> revokedVersions,
+            boolean requireNoAgent,
+            int reportIntervalMinSeconds,
+            int reportIntervalMaxSeconds,
+            String linkSharedSecret,
+            int linkSessionTtlSeconds,
+            boolean linkSyncRequiresToProxy,
+            boolean linkAcceptBackendRequiresSync,
+            Map<String, ModRule> modRules,
+            boolean waypointsEnabled,
+            List<WaypointMarker> waypointMarkers,
+            double samplingFraction,
+            boolean promoteSuspectToRequire,
+            boolean useInputTelemetry,
+            AnticheatCheckTable checkTable,
+            boolean genericAdapterEnabled,
+            List<String> genericCommandPatterns,
+            AdminConfig admin,
+            VoiceConfig voice,
+            PermissionsConfig permissions,
+            ModRulesConfig modRulesConfig,
+            ModsV2Config modsV2
+    ) {
+        this.modRulesConfig = modRulesConfig == null ? new ModRulesConfig(modRules, null, null) : modRulesConfig;
+        this.modsV2 = modsV2 == null ? ModsV2Config.defaults() : modsV2;
         this.language = language;
         this.configuredRole = configuredRole;
         this.serverAddress = serverAddress;
@@ -246,6 +299,10 @@ public final class HaikyoConfig {
     public AdminConfig admin() { return admin; }
     public VoiceConfig voice() { return voice; }
     public PermissionsConfig permissions() { return permissions; }
+    /** Base rules + per-world overrides + permission tiers ({@code mods.rules|worlds|tiers}). */
+    public ModRulesConfig modRulesConfig() { return modRulesConfig; }
+    /** Settings of the v2 endpoints ({@code mods.jei|map|replay|lod}). */
+    public ModsV2Config modsV2() { return modsV2; }
 
     public static final class WaypointMarker {
         private final String id;
@@ -598,7 +655,9 @@ public final class HaikyoConfig {
                 Java8Compat.copyOfList(genericPatterns),
                 adminCfg,
                 voiceCfg,
-                permCfg
+                permCfg,
+                ModRulesConfig.fromModsSection(Collections.unmodifiableMap(modRules), modsMap),
+                ModsV2Config.fromModsSection(modsMap)
         );
     }
 }

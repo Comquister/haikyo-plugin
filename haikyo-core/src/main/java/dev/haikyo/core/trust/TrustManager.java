@@ -31,6 +31,8 @@ import dev.haikyo.core.admin.AdminRequestManager;
 import dev.haikyo.core.config.HaikyoConfig;
 import dev.haikyo.core.crypto.AttestationVerifier;
 import dev.haikyo.core.crypto.HaikyoLinkCodec;
+import dev.haikyo.core.mods.EffectiveRuleResolver;
+import dev.haikyo.core.mods.ModRule;
 import dev.haikyo.core.mods.ModRuleEngine;
 import dev.haikyo.core.protocol.FragmentReassembler;
 import dev.haikyo.core.protocol.HaikyoChannels;
@@ -65,6 +67,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
+import java.util.function.Function;
 
 /**
  * Pure-Java, thread-safe core engine for Haikyo sessions, attestation, mod compliance,
@@ -154,6 +157,7 @@ public final class TrustManager implements HaikyoApi {
     private volatile AttestationVerifier attestationVerifier;
     private volatile ModRuleEngine modRuleEngine;
     private volatile BiConsumer<UUID, byte[]> backendLinkSyncSender;
+    private volatile Function<UUID, Map<String, ModRule>> rulesResolver;
 
     private final ConcurrentHashMap<UUID, MutableSession> sessions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RegisteredModEndpoint> modEndpoints = new ConcurrentHashMap<>();
@@ -161,6 +165,7 @@ public final class TrustManager implements HaikyoApi {
     private final CopyOnWriteArrayList<ModSignalListener> signalListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<IntegrityReportListener> integrityListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<Consumer<UUID>> handshakeListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<BiConsumer<UUID, Map<String, ModRule>>> rulesListeners = new CopyOnWriteArrayList<>();
     private final AtomicInteger nextFragId = new AtomicInteger(1);
 
     public TrustManager(
@@ -570,11 +575,104 @@ public final class TrustManager implements HaikyoApi {
         return packetSender.send(playerId, HaikyoChannels.CONTROL, frame);
     }
 
+    /**
+     * Installs the per-player effective rules resolver (platform supplies world + permissions). Without
+     * one, every player gets the base rules with the {@code fair_play} expansion.
+     */
+    public void setEffectiveRulesResolver(Function<UUID, Map<String, ModRule>> resolver) {
+        this.rulesResolver = resolver;
+    }
+
+    /** Effective {@code mods.rules} of one player (base + world override + tiers + fair_play). */
+    public Map<String, ModRule> effectiveRules(UUID playerId) {
+        Function<UUID, Map<String, ModRule>> r = this.rulesResolver;
+        if (r != null && playerId != null) {
+            try {
+                Map<String, ModRule> out = r.apply(playerId);
+                if (out != null) {
+                    return out;
+                }
+            } catch (RuntimeException ignored) {
+                // fall back to base rules
+            }
+        }
+        return EffectiveRuleResolver.resolve(config.modRulesConfig(), EffectiveRuleResolver.NONE);
+    }
+
+    /** Last {@code mods_rules} sent to the player, if any. */
+    public Optional<Map<String, ModRule>> lastSentRules(UUID playerId) {
+        MutableSession s = sessions.get(playerId);
+        if (s == null) {
+            return Optional.empty();
+        }
+        synchronized (s) {
+            return Optional.ofNullable(s.lastSentRules);
+        }
+    }
+
+    /** Called with {@code (player, newRules)} whenever a player's sent rules change. */
+    public void addRulesListener(BiConsumer<UUID, Map<String, ModRule>> listener) {
+        if (listener != null) {
+            rulesListeners.addIfAbsent(listener);
+        }
+    }
+
+    public void removeRulesListener(BiConsumer<UUID, Map<String, ModRule>> listener) {
+        rulesListeners.remove(listener);
+    }
+
     public boolean sendModRules(UUID playerId) {
         if (effectiveRole == ServerRole.PROXY) {
             return false;
         }
-        return packetSender.send(playerId, HaikyoChannels.MODS, modRuleEngine.encodeRulesFrame());
+        Map<String, ModRule> rules = effectiveRules(playerId);
+        byte[] body = new ProtocolMessages.ModsRulesMessage(rules).encodeJson();
+        boolean sent = packetSender.send(playerId, HaikyoChannels.MODS,
+                WireFrame.encodeUnfragmented(HaikyoChannels.PKT_MODS_RULES, body));
+        MutableSession s = sessions.get(playerId);
+        boolean changed = false;
+        if (s != null && sent) {
+            synchronized (s) {
+                changed = s.lastSentRules == null || !s.lastSentRules.equals(rules);
+                s.lastSentRules = rules;
+            }
+        }
+        if (changed) {
+            fireRulesChanged(playerId, rules);
+        }
+        return sent;
+    }
+
+    /**
+     * Recomputes the player's effective rules and re-sends {@code mods_rules} only if they differ from
+     * what the client last received (permission change, world change, reload).
+     *
+     * @return {@code true} if new rules were sent
+     */
+    public boolean refreshModRules(UUID playerId) {
+        if (effectiveRole == ServerRole.PROXY) {
+            return false;
+        }
+        MutableSession s = sessions.get(playerId);
+        if (s == null || !s.haikyoClient) {
+            return false;
+        }
+        Map<String, ModRule> rules = effectiveRules(playerId);
+        synchronized (s) {
+            if (rules.equals(s.lastSentRules)) {
+                return false;
+            }
+        }
+        return sendModRules(playerId);
+    }
+
+    private void fireRulesChanged(UUID playerId, Map<String, ModRule> rules) {
+        for (BiConsumer<UUID, Map<String, ModRule>> l : rulesListeners) {
+            try {
+                l.accept(playerId, rules);
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     public boolean sendVoiceConfig(UUID playerId) {
@@ -981,7 +1079,7 @@ public final class TrustManager implements HaikyoApi {
         }
         // Proxy role does not send or own backend mods.rules; only standalone/backend enforce mod rules
         if (effectiveRole != ServerRole.PROXY) {
-            List<ModRuleEngine.ModViolation> violations = modRuleEngine.verifyCompliance(report.mods());
+            List<ModRuleEngine.ModViolation> violations = ModRuleEngine.verify(effectiveRules(s.playerId), report.mods());
             for (ModRuleEngine.ModViolation v : violations) {
                 transitionToSuspect(s, v.modId(), v.code(), v.detail());
             }
@@ -1253,6 +1351,7 @@ public final class TrustManager implements HaikyoApi {
         byte[] pendingNonce;
         byte[] sessionKey;
         long lastReportSeq;
+        Map<String, ModRule> lastSentRules;
 
         MutableSession(UUID playerId, String playerName, Instant connectedAt) {
             this.playerId = playerId;

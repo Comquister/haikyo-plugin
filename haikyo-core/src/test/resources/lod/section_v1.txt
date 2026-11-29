@@ -1,0 +1,23 @@
+# haikyo:mod/lod section block v1 (docs/servidor-mods-v2.md 4.3)
+# section_v1.bin = header + zlib(section_v1.raw); section_v1.raw = decompressed content
+magic=0xB1
+format=1
+level=2
+sx=-3
+sy=1
+sz=7
+hash=0x86297CF653BEF970
+hash_signed=-8779348601173247632
+raw_len=131205
+block_palette=minecraft:air,minecraft:stone,minecraft:grass_block[snowy=false],minecraft:water[level=0]
+biome_palette=minecraft:plains,minecraft:river
+cell_order=x + z*32 + y*1024
+cell 0 0 0 -> block=1 biome=0 light=0x00
+cell 31 10 31 -> block=2 biome=0 light=0xF0
+cell 7 12 0 -> block=3 biome=1 light=0xE0
+cell 8 12 0 -> block=0 biome=0 light=0xF0
+cell 5 20 9 -> block=1 biome=1 light=0x3A
+# mip rule (one coarser cell from 2x2x2, children[dy][dz][dx]):
+# air only if all 8 are air; else from the top layer (dy=1) if it has any non-air,
+# otherwise the bottom one: the most common block among that layer's non-air cells,
+# ties to the first in x + z*2 order; light = max sky and max block light of the 8.

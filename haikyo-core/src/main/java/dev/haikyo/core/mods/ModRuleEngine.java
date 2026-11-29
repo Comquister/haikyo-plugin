@@ -73,7 +73,19 @@ public final class ModRuleEngine {
      * Checks a client's reported mod states against all configured {@code mods.rules}.
      */
     public List<ModViolation> verifyCompliance(Map<String, ProtocolMessages.ReportedModState> reportedMods) {
-        if (rules.isEmpty() || reportedMods == null || reportedMods.isEmpty()) {
+        return verify(rules, reportedMods);
+    }
+
+    /**
+     * Checks reported mod states against an explicit (e.g. per-player effective) rule set. The v2 mods
+     * ({@code jei}, {@code map}, {@code replay}, {@code lod}) are audited with their own parameter
+     * semantics ({@link ModsV2Params#audit}); every other mod uses the generic limit check.
+     */
+    public static List<ModViolation> verify(
+            Map<String, ModRule> rules,
+            Map<String, ProtocolMessages.ReportedModState> reportedMods
+    ) {
+        if (rules == null || rules.isEmpty() || reportedMods == null || reportedMods.isEmpty()) {
             return Collections.emptyList();
         }
         List<ModViolation> violations = new ArrayList<ModViolation>();
@@ -82,6 +94,16 @@ public final class ModRuleEngine {
             ModRule rule = entry.getValue();
             ProtocolMessages.ReportedModState state = reportedMods.get(modId);
             if (state == null || !state.enabled()) {
+                continue;
+            }
+            if (ModsV2Params.isV2Mod(modId)) {
+                for (String[] v : ModsV2Params.audit(modId, rule, true, state.params())) {
+                    violations.add(new ModViolation(
+                            modId,
+                            v[0].isEmpty() ? "mod_rule_violation:" + modId : "mod_rule_violation:" + modId + ":" + v[0],
+                            v[1]
+                    ));
+                }
                 continue;
             }
             if (rule.action() == ModRule.Action.BLOCK) {

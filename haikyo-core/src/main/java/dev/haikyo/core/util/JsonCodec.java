@@ -79,6 +79,9 @@ public final class JsonCodec {
         if (value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte) {
             return Long.toString(((Number) value).longValue());
         }
+        if (value instanceof java.math.BigInteger) {
+            return value.toString();
+        }
         if (value instanceof Number) {
             double d = ((Number) value).doubleValue();
             if (!Double.isFinite(d) || d == 0.0) {
@@ -239,6 +242,10 @@ public final class JsonCodec {
     }
 
     private static void writeNumber(StringBuilder sb, Number n) {
+        if (n instanceof java.math.BigInteger) {
+            sb.append(n.toString());
+            return;
+        }
         if (n instanceof Integer || n instanceof Long || n instanceof Short || n instanceof Byte) {
             sb.append(n.longValue());
         } else {
@@ -509,7 +516,8 @@ public final class JsonCodec {
                 try {
                     return Long.parseLong(num);
                 } catch (NumberFormatException ignored) {
-                    return Double.parseDouble(num);
+                    // Integers beyond i64 (e.g. u64 LOD hashes) keep full precision
+                    return new java.math.BigInteger(num);
                 }
             }
             return Double.parseDouble(num);
