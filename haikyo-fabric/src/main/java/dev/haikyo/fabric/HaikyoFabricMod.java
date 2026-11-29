@@ -27,6 +27,8 @@ import dev.haikyo.core.store.RequiresHaikyoStore;
 import dev.haikyo.core.trust.TrustManager;
 import dev.haikyo.core.util.JsonCodec;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -59,7 +61,8 @@ import java.util.concurrent.ThreadLocalRandom;
 /**
  * Fabric 26.3 server mod entrypoint reusing {@code haikyo-core} and {@code haikyo-api}:
  * full protocol handshake, Ed25519 attestation, {@code mods.rules}, trust levels,
- * {@code haikyo:mod/waypoints}, {@code haikyo:admin}, and {@code haikyo:voice}.
+ * {@code haikyo:mod/waypoints}, {@code haikyo:admin}, {@code haikyo:voice} and the mods v2
+ * endpoints {@code jei@1}, {@code map@1} and {@code replay@1} (server-side {@code lod@1} is Paper-only).
  */
 public final class HaikyoFabricMod implements ModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("Haikyo");
@@ -77,6 +80,7 @@ public final class HaikyoFabricMod implements ModInitializer {
     private AuditLogger auditLogger;
     private ScreenshotDeliveryService screenshotService;
     private LuckPermsFabricHook.Handle luckPermsHandle;
+    private FabricModsV2 modsV2;
     private long serverTicks;
 
     @Override
@@ -129,6 +133,29 @@ public final class HaikyoFabricMod implements ModInitializer {
             registerChannel(ch);
         }
         registerChannel(WAYPOINTS_CHANNEL);
+        for (String modId : new String[]{"jei", "map", "replay"}) {
+            registerChannel(HaikyoChannels.modChannel(modId));
+        }
+
+        // Mods v2: per-player effective rules + jei/map/replay endpoints
+        this.modsV2 = new FabricModsV2(() -> this.currentServer, trustManager, () -> this.localization, dataDir);
+        modsV2.service().enable();
+        dev.haikyo.api.mods.HaikyoModsApiProvider.register(modsV2.service());
+        ServerEntityLevelChangeEvents.AFTER_PLAYER_CHANGE_LEVEL.register((player, from, to) -> modsV2.track(player));
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
+            if (!(entity instanceof ServerPlayer dead)) {
+                return;
+            }
+            var replayCfg = modsV2.service().replayConfig();
+            var replay = modsV2.service().replayEndpoint();
+            if (replayCfg.markDeaths() && replay.isRecording(dead.getUUID())) {
+                replay.sendMarker(dead.getUUID(), modsV2.tr(dead.getUUID(), "replay.marker.death"), "#FF5555");
+            }
+            if (replayCfg.markKills() && source.getEntity() instanceof ServerPlayer killer && replay.isRecording(killer.getUUID())) {
+                replay.sendMarker(killer.getUUID(),
+                        modsV2.tr(killer.getUUID(), "replay.marker.kill", dead.getGameProfile().name()), "#FFAA00");
+            }
+        });
 
         configureWaypoints(cfg);
         trustManager.addHandshakeListener(playerId -> {
@@ -172,17 +199,23 @@ public final class HaikyoFabricMod implements ModInitializer {
                 screenshotService.close();
             }
             HaikyoApiProvider.unregister(trustManager);
+            dev.haikyo.api.mods.HaikyoModsApiProvider.unregister(modsV2.service());
+            modsV2.service().disable();
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayer player = handler.getPlayer();
             trustManager.onPlayerJoin(player.getUUID(), player.getGameProfile().name());
             pendingHelloTick.put(player.getUUID(), serverTicks + 2L);
+            modsV2.track(player);
+            modsV2.service().onJoin(player.getUUID());
         });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             UUID uuid = handler.getPlayer().getUUID();
             pendingHelloTick.remove(uuid);
+            modsV2.service().onQuit(uuid);
+            modsV2.forget(uuid);
             trustManager.onPlayerQuit(uuid);
         });
 
@@ -214,6 +247,10 @@ public final class HaikyoFabricMod implements ModInitializer {
         return currentServer;
     }
 
+    FabricModsV2 modsV2() {
+        return modsV2;
+    }
+
     public void reloadPluginConfig() {
         ensureDefaultConfigOnDisk();
         HaikyoConfig cfg = loadConfigFromDisk();
@@ -222,6 +259,7 @@ public final class HaikyoFabricMod implements ModInitializer {
         auditLogger.setRetentionDays(cfg.admin().auditRetentionDays());
         screenshotService.reconfigure(cfg.admin().screenshotDelivery());
         configureWaypoints(cfg);
+        modsV2.service().reload();
 
         MinecraftServer srv = currentServer;
         if (srv != null) {
@@ -251,6 +289,13 @@ public final class HaikyoFabricMod implements ModInitializer {
                         trustManager.sendHello(e.getKey());
                     }
                 }
+            }
+        }
+
+        // Mods v2 position/world cache for map, replay and the rules resolver (2x per second)
+        if (serverTicks % 10L == 0L) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                modsV2.track(p);
             }
         }
 

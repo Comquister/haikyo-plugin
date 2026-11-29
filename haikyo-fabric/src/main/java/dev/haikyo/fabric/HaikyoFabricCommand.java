@@ -40,7 +40,8 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * Brigadier {@code /haikyo} command tree for Fabric 26.3 supporting {@code status}, {@code info},
- * {@code hwid}, {@code screenshot}, {@code voice}, {@code pardon}, {@code suspect}, and {@code reload}.
+ * {@code hwid}, {@code screenshot}, {@code voice}, {@code pardon}, {@code suspect}, {@code reload},
+ * {@code rules}, {@code replay optout} and {@code map accept}.
  */
 public final class HaikyoFabricCommand {
 
@@ -49,21 +50,20 @@ public final class HaikyoFabricCommand {
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher, HaikyoFabricMod mod) {
         dispatcher.register(Commands.literal("haikyo")
-                .requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
-                .then(Commands.literal("status")
+                .then(Commands.literal("status").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .executes(ctx -> statusAll(ctx.getSource(), mod))
                         .then(Commands.argument("player", EntityArgument.player())
                                 .executes(ctx -> statusOne(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), mod))))
-                .then(Commands.literal("info")
+                .then(Commands.literal("info").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .then(Commands.argument("player", EntityArgument.player())
                                 .executes(ctx -> requestInfo(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), mod))))
-                .then(Commands.literal("hwid")
+                .then(Commands.literal("hwid").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .then(Commands.argument("player", EntityArgument.player())
                                 .executes(ctx -> requestHwid(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), mod))))
-                .then(Commands.literal("screenshot")
+                .then(Commands.literal("screenshot").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .then(Commands.argument("player", EntityArgument.player())
                                 .executes(ctx -> requestScreenshot(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), mod))))
-                .then(Commands.literal("voice")
+                .then(Commands.literal("voice").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .then(Commands.literal("mute")
                                 .then(Commands.argument("player", EntityArgument.player())
                                         .executes(ctx -> mutePlayer(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), 0L, null, false, mod))
@@ -77,16 +77,26 @@ public final class HaikyoFabricCommand {
                         .then(Commands.literal("unmute")
                                 .then(Commands.argument("player", EntityArgument.player())
                                         .executes(ctx -> unmutePlayer(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), mod)))))
-                .then(Commands.literal("pardon")
+                .then(Commands.literal("pardon").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .then(Commands.argument("target", StringArgumentType.word())
                                 .executes(ctx -> pardon(ctx.getSource(), StringArgumentType.getString(ctx, "target"), mod))))
-                .then(Commands.literal("suspect")
+                .then(Commands.literal("suspect").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .then(Commands.argument("player", EntityArgument.player())
                                 .executes(ctx -> suspect(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), "manual_command", mod))
                                 .then(Commands.argument("reason", StringArgumentType.greedyString())
                                         .executes(ctx -> suspect(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), StringArgumentType.getString(ctx, "reason"), mod)))))
-                .then(Commands.literal("reload")
+                .then(Commands.literal("reload").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .executes(ctx -> reload(ctx.getSource(), mod)))
+                .then(Commands.literal("rules").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
+                        .then(Commands.argument("player", EntityArgument.player())
+                                .executes(ctx -> rules(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), mod))))
+                .then(Commands.literal("replay")
+                        .then(Commands.literal("optout")
+                                .executes(ctx -> replayOptOut(ctx.getSource(), mod))))
+                .then(Commands.literal("map")
+                        .then(Commands.literal("accept")
+                                .then(Commands.argument("id", StringArgumentType.word())
+                                        .executes(ctx -> mapAccept(ctx.getSource(), StringArgumentType.getString(ctx, "id"), mod)))))
         );
     }
 
@@ -265,6 +275,55 @@ public final class HaikyoFabricCommand {
         send(source, mod, locale, "command.reload.success",
                 tm.effectiveRole().wireName(), tm.config().requireHaikyo(), tm.config().modRules().size());
         return 1;
+    }
+
+    private static int rules(CommandSourceStack source, ServerPlayer target, HaikyoFabricMod mod) {
+        String locale = resolveLocale(source, mod);
+        java.util.Map<String, dev.haikyo.core.mods.ModRule> rules = mod.getTrustManager().effectiveRules(target.getUUID());
+        send(source, mod, locale, "command.rules.header", target.getGameProfile().name(),
+                target.level().dimension().identifier().toString());
+        if (rules.isEmpty()) {
+            send(source, mod, locale, "command.rules.empty");
+        }
+        for (java.util.Map.Entry<String, dev.haikyo.core.mods.ModRule> e : rules.entrySet()) {
+            dev.haikyo.core.mods.ModRule r = e.getValue();
+            send(source, mod, locale, "command.rules.line", e.getKey(), r.action().wireName(),
+                    r.params().isEmpty() ? "-" : dev.haikyo.core.util.JsonCodec.stringify(r.params()),
+                    r.reason() == null || r.reason().isEmpty() ? "-" : r.reason());
+        }
+        return 1;
+    }
+
+    private static int replayOptOut(CommandSourceStack source, HaikyoFabricMod mod) {
+        String locale = resolveLocale(source, mod);
+        ServerPlayer p = source.getPlayer();
+        if (p == null) {
+            send(source, mod, locale, "command.players_only");
+            return 0;
+        }
+        if (!mod.modsV2().hasPermission(p.getUUID(), "haikyo.replay.optout")) {
+            send(source, mod, locale, "command.no_permission");
+            return 0;
+        }
+        boolean out = mod.modsV2().service().replayEndpoint().toggleOptOut(p.getUUID());
+        send(source, mod, locale, out ? "command.replay.optout_on" : "command.replay.optout_off");
+        return 1;
+    }
+
+    private static int mapAccept(CommandSourceStack source, String id, HaikyoFabricMod mod) {
+        String locale = resolveLocale(source, mod);
+        ServerPlayer p = source.getPlayer();
+        if (p == null) {
+            send(source, mod, locale, "command.players_only");
+            return 0;
+        }
+        if (!mod.getTrustManager().isHaikyoClient(p.getUUID())) {
+            send(source, mod, locale, "command.map.share_no_client");
+            return 0;
+        }
+        boolean ok = mod.modsV2().service().mapEndpoint().acceptShare(p.getUUID(), id);
+        send(source, mod, locale, ok ? "command.map.share_accepted" : "command.map.share_expired");
+        return ok ? 1 : 0;
     }
 
     private static String resolveLocale(CommandSourceStack source, HaikyoFabricMod mod) {
