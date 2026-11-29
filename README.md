@@ -14,7 +14,8 @@ Official server-side plugin and mod suite for integrating Minecraft servers (**P
   - **Velocity 4.x** proxy plugin (`haikyo-velocity`) authenticating once at the proxy and forwarding HMAC-SHA256 signed sessions over `haikyo:link`.
 - **Admin tools (`haikyo:admin`)**: `/haikyo info`, `/haikyo hwid` (salted per-server SHA-256), and `/haikyo screenshot` (game-only capture with mandatory player HUD banner, temporary 128-bit token links or file/upload delivery, and 30-day `audit.log` without image bytes).
 - **Simple Voice Chat Mode A (`haikyo:voice`)**: soft-depend integration with Simple Voice Chat applying server distance/falloff overrides and mute/force-mute moderation while keeping native SVC UDP transport and zero audio recording by default.
-- **Public Java API (`haikyo-api`)**: lets third-party plugins and server mods register custom `haikyo:mod/<id>` channels and react to trust/signal events.
+- **Mods v2 (per-player rules + server endpoints)**: effective rules per player (`mods.rules` + per-world overrides + LuckPerms/permission tiers + `fair_play`), re-sent on permission/world change; server endpoints for **JEI** (`jei@1`: validated give, admin tab, server info pages & recipes), **Map** (`map@1`: server markers/areas, shared drawings with moderation, validated teleport, chat share, team pings), **Replay** (`replay@1`: notifications, server stop, timeline markers, persisted opt-out) and **server-side LOD** (`lod@1`, Paper/Folia: async voxelizer, disk cache, invalidation, per-player rate limit). See [docs/configuration.md](docs/configuration.md).
+- **Public Java API (`haikyo-api`)**: lets third-party plugins and server mods register custom `haikyo:mod/<id>` channels, react to trust/signal events, and publish JEI info/recipes, map markers/areas and replay markers (`HaikyoModsApi`).
 - **3 Languages out of the box**: English (`en_us`), Brazilian Portuguese (`pt_br`), and Spanish (`es_es`).
 
 ---
@@ -30,6 +31,7 @@ Plugin e mod oficial do servidor para integração com o **Haikyo Client** em **
 - **Comandos de admin (`haikyo:admin`)**: `/haikyo info`, `/haikyo hwid` (sal por servidor) e `/haikyo screenshot` (captura só do jogo, aviso obrigatório no HUD, link temporário de 1h com token de 128 bits e `audit.log` sem imagens).
 - **Voice chat integrado (Modo A)**: integração opcional ao **Simple Voice Chat** com alcance/queda definidos pelo servidor e moderação (`mute`/`forcemute`), sem gravação de áudio por padrão.
 - **Paper + Folia no mesmo JAR** (sem `Bukkit.getScheduler()`), **Velocity** (`haikyo:link` HMAC-SHA256) e **Fabric 26.3** compartilhando o mesmo `haikyo-core`.
+- **Mods v2**: regras efetivas por jogador (base + mundo + tiers de permissão + `fair_play`), reenviadas ao mudar permissão/mundo; endpoints de servidor para **JEI** (dar item validado, aba Admin, info e receitas do servidor), **Mapa** (marcadores/áreas, desenhos compartilhados com moderação, teleporte validado, compartilhar no chat com botão [Adicionar], pings de time), **Replay** (avisos, parada pelo servidor, marcadores, opt-out) e **LOD no servidor** (Paper/Folia).
 - **Licença AGPL-3.0-or-later** (copyleft forte também para código em rede).
 
 ---
@@ -64,6 +66,9 @@ Comparison of features across server implementations:
 | **Voice Chat (`haikyo:voice`)** | ✅ Simple Voice Chat Mode A | ✅ Simple Voice Chat Mode A | N/A | ❌ Planned |
 | **LuckPerms Contexts** | ✅ Yes (`haikyo:attested`) | ✅ Yes | ✅ Yes | ❌ Not available on Pumpkin |
 | **Official Waypoints Mod** | ✅ Yes (`haikyo:mod/waypoints`) | ✅ Yes | N/A | ❌ Planned |
+| **Per-player mod rules (tiers/worlds)** | ✅ Yes (LuckPerms event + world change) | ✅ Yes (LuckPerms or op level) | N/A (backend owns rules) | ❌ Planned |
+| **JEI / Map / Replay endpoints** | ✅ Yes | ✅ Yes (via validated vanilla commands) | N/A (forwarded) | ❌ Planned |
+| **Server-side LOD (`lod@1`)** | ✅ Yes | ❌ Not offered (clients use local LOD) | N/A (forwarded) | ❌ Planned |
 
 
 ## Requirements

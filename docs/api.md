@@ -131,3 +131,34 @@ HaikyoApiProvider.get().ifPresent(api -> {
     });
 });
 ```
+
+### Mods v2 API (`HaikyoModsApi`)
+
+Plugins can feed the JEI, map and replay endpoints without touching the wire protocol. The API is available via
+the Bukkit `ServicesManager` (`HaikyoModsApi.class`) and `HaikyoModsApiProvider` (Paper, Folia and Fabric).
+Every entry is keyed by an `owner` string so a plugin can remove all of its data with `clearOwner(owner)`.
+
+```java
+import dev.haikyo.api.mods.HaikyoModsApi;
+import dev.haikyo.api.mods.HaikyoModsApiProvider;
+import dev.haikyo.api.mods.MapArea;
+import dev.haikyo.api.mods.MapMarker;
+
+HaikyoModsApiProvider.get().ifPresent(mods -> {
+    // JEI: "server info" page and a custom recipe
+    mods.jei().registerInfo("MyShop", "minecraft:diamond", java.util.Arrays.asList("Sold at /shop for $100"));
+
+    // Map: a marker and a claim area, pushed live to every Haikyo client with map@1
+    mods.map().upsertMarker("MyPlugin", new MapMarker("shop", "Shop", "minecraft:overworld", 120, 70, -40, "#FFAA00"));
+    mods.map().upsertArea("MyClaims", new MapArea("claim-42", "Alice's base", "minecraft:overworld", "#33CC66",
+            java.util.Arrays.asList(new double[]{0, 0}, new double[]{32, 0}, new double[]{32, 32}, new double[]{0, 32}), true));
+    mods.map().sendPing(partyMembers, 10, 64, 10, "Party", "#FFD700");
+
+    // Replay: timeline marker for everyone recording (e.g. match start)
+    mods.replay().broadcastMarker("Match start", "#55FFFF");
+});
+```
+
+Markers/areas registered through the API are kept in memory (re-register them on enable); markers added with
+`/haikyo map` are persisted. WorldGuard/GriefPrevention regions are not imported automatically: claim plugins
+(or a small bridge plugin) can publish their regions with `upsertArea`.

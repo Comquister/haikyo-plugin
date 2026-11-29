@@ -61,6 +61,105 @@ mods:
 
 Clients apply `mods.rules` locally and report active mod states in signed integrity reports. Any mismatch emits a `ModSignalEvent` and transitions the player to `SUSPECT`.
 
+### Per-player effective rules (mods v2)
+
+`mods.rules` is the base. Each player receives **effective** rules computed in this order:
+
+1. `mods.rules` (base);
+2. `mods.worlds.<world>` — per-world override (Bukkit world name such as `world_pvp`, or a dimension key such as `minecraft:the_nether`);
+3. `mods.tiers[]` — permission tiers in order; every matching tier is applied and the **last match wins field by field** (only the fields/params it lists);
+4. `map.fair_play: true` expands to `cave_mode`, `radar_players`, `radar_mobs` and `nether_roof` = `false`.
+
+An override that changes `action` without a `reason` clears the old reason; a final `block` carries no params.
+Rules are re-sent (only when they actually change) on join, LuckPerms permission recalculation, world change,
+`/haikyo reload`, and every 15 s as a fallback for permission plugins without events. `/haikyo rules <player>`
+shows a player's effective rules. Integrity reports are audited against each player's effective rules, with the
+param semantics of the v2 mods (ranked enums such as `jei.cheat` off < creative < server, `0 = unlimited` caps,
+and "must stay on" flags such as `replay.notify`); mismatches raise `mod_rule_violation:<mod>[:<param>]` and `SUSPECT`.
+
+Tier permissions are declared with `default: false`, so operators do not get them implicitly.
+
+```yaml
+mods:
+  rules:
+    jei:    { action: allow, params: { cheat: creative } }
+    map:    { action: allow, params: { cave_mode: true } }
+    replay: { action: allow, params: { voice: all, notify: true } }
+    lod:    { action: allow, params: { server: false, max_distance: 256 } }
+  tiers:
+    - permission: haikyo.tier.vip
+      rules:
+        lod: { params: { server: true, server_radius: 256, server_rate_kbps: 2048 } }
+    - permission: haikyo.admin
+      rules:
+        jei: { params: { cheat: server, admin_tools: true } }
+        map: { params: { teleport: server } }
+  worlds:            # applied before the tiers
+    world_pvp:
+      map: { params: { fair_play: true } }
+      replay: { action: block, reason: "No recording in the arena" }
+```
+
+### JEI endpoint (`mods.jei`, `haikyo:mod/jei`, `jei@1`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Offer the endpoint (behaviour is still gated by the `jei` rule). |
+| `max_give_cap` | `2304` | Hard cap per `give`, whatever the rule's `max_give` says. |
+| `max_enchant_level` | `10` | Highest enchantment level accepted in a `give`. |
+| `admin_actions` | `[time, weather, gamemode, heal, tp_spawn, clear_inventory]` | Admin tab buttons; each needs `haikyo.jei.admin.<action>` and `admin_tools: true`. |
+| `info` | `[]` | `{item, lines}` "server info" pages. |
+| `recipes` | `[]` | Custom recipes (same JSON as the `recipes` message). |
+| `messages_per_second` | `8` | Per-player rate limit. |
+
+`give` requires `jei.cheat: server` and `haikyo.jei.give`. The item id must be `namespace:path`; only the
+`custom_name`/`item_name`, `lore`, `enchantments`, `unbreakable` and `damage` components are applied (others are ignored and logged).
+
+### Map endpoint (`mods.map`, `haikyo:mod/map`, `map@1`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Offer the endpoint (`waypoints@1` keeps working independently). |
+| `markers` / `areas` | `[]` | Server markers `{id, name, world, x, y, z, color, icon?, folder?}` and areas `{id, name, world, color, fill, points: [[x, z], ...]}`. |
+| `teleport.cooldown_seconds` | `30` | Cooldown between map teleports (needs `map.teleport: server` + `haikyo.map.teleport`). |
+| `teleport.cost_levels` | `0` | XP levels charged per teleport (creative is free). |
+| `drawings.max_per_player` / `max_per_world` / `max_bytes` | `64` / `256` / `4096` | Shared drawing limits (`share_drawings: true`). Only the author or `haikyo.map.drawings.moderate` may edit/erase. Stored in `map/drawings/<world>.json`. |
+| `pings.scope` / `pings.range` | `team` / `0` | `team` (scoreboard team), `world` or `off`; range in blocks (0 = unlimited). |
+| `share.enabled` / `share.range` | `true` / `0` | Chat share with a clickable **[Add]** button (`/haikyo map accept <id>`, valid 10 min). |
+| `messages_per_second` | `10` | Per-player rate limit. |
+
+Markers/areas added with `/haikyo map` are persisted in `map/markers.json` / `map/areas.json`.
+
+### Replay endpoint (`mods.replay`, `haikyo:mod/replay`, `replay@1`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Offer the endpoint. |
+| `notify_scope` / `notify_radius` | `nearby` / `64` | Who is told when someone with `notify: true` starts/stops recording (`nearby` or `all`). |
+| `log` | `true` | Log recording start/stop. |
+| `markers` | `{kills: true, deaths: true, advancements: false}` | Timeline markers sent to the involved recording players. |
+
+A recording that is blocked (rule, `record: false`, `worlds` list) or longer than `max_minutes` is stopped with
+`stop`. `/haikyo replay optout` is persisted in `replay-optout.json` and broadcast to recorders as `opt_out`.
+
+### Server-side LOD (`mods.lod`, `haikyo:mod/lod`, `lod@1`, Paper/Folia only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Offer the endpoint; only players whose effective `lod` rule has `server: true` are served. |
+| `pregenerate` / `pregenerate_radius` | `false` / `512` | Voxelize already generated chunks around spawn at startup (radius in chunks). |
+| `threads` | `2` | Voxelizer threads (restart to change). |
+| `levels` | `5` | Detail levels offered (level 0 = 32^3 blocks per section). |
+| `memory_cache_mb` | `64` | In-memory LRU in front of the disk cache `plugins/Haikyo/lod/<world>/`. |
+| `max_chunk_loads` | `8` | Chunk loads in flight (`getChunkAtAsync(x, z, false)`: never generates terrain). |
+| `max_queue_per_player` / `max_inflight_per_player` / `max_pending` | `4096` / `8` / `4096` | Back-pressure; overflow replies `busy {retry_ms}`. |
+| `busy_retry_ms` | `2000` | `retry_ms` sent with `busy`. |
+| `invalidate_seconds` | `5` | Block changes are re-voxelized and announced with `have` at this interval. |
+
+Bandwidth is a per-player token bucket of `server_rate_kbps` (rule param); `want` entries farther than
+`server_radius` chunks are dropped. Blocks use the exact `0xB1` format of the client spec (FNV-1a 64 hash, zlib),
+verified bit-exact against the Rust client test vector.
+
 ## Integrated Anticheat (`anticheat.*`)
 
 | Key | Type | Default | Description |

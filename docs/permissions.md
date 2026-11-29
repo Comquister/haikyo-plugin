@@ -12,10 +12,31 @@
 | `/haikyo pardon <player\|uuid>` | `haikyo.command.pardon` | `op` / level 2 | Removes a player from `requires-haikyo.json` so they are no longer individually required to join with Haikyo. |
 | `/haikyo suspect <player> [reason]` | `haikyo.command.suspect` | `op` / level 2 | Marks an online player as `SUSPECT` (disabling relaxed anticheat checks) and adds them to `requires-haikyo.json` if `promote-suspect-to-require` is enabled. |
 | `/haikyo reload` | `haikyo.command.reload` | `op` / level 2 | Reloads `config.yml`, localization overrides, mod rules, screenshot delivery settings, and pushes refreshed rules/voice config to online Haikyo clients. |
+| `/haikyo rules <player>` | `haikyo.command.rules` | `op` / level 2 | Shows the player's effective mod rules (base + world + tiers + fair_play). |
+| `/haikyo lod <pregen <world> <radius> \| purge <world> \| status <world> \| cancel <world>>` | `haikyo.command.lod` | `op` / (Paper only) | Pre-generates (already generated chunks only), inspects, cancels or deletes the server LOD cache. |
+| `/haikyo map marker add <id> [#color] [name]` (at your position) or `add <id> <world> <x> <y> <z> [#color] [name]` | `haikyo.command.map` | `op` / (Paper only) | Adds a persisted server map marker and pushes it to clients. |
+| `/haikyo map area add <id> <x1> <z1> <x2> <z2> [world] [#color] [name]` | `haikyo.command.map` | `op` / (Paper only) | Adds a rectangular server map area. |
+| `/haikyo map <marker\|area> <remove <id> \| list>` | `haikyo.command.map` | `op` / (Paper only) | Removes (any owner) or lists markers/areas. |
+| `/haikyo map accept <id>` | none | everyone | Target of the chat **[Add]** button: sends the shared waypoint to your client. |
+| `/haikyo replay optout` | `haikyo.replay.optout` | `true` / everyone | Toggles appearing anonymized in other players' replays (persisted). |
+
+### Mods v2 permissions
+
+| Permission | Default | Effect |
+|---|---|---|
+| `haikyo.jei.give` | `op` | Receive items from the JEI overlay when the effective rule has `jei.cheat: server`. |
+| `haikyo.jei.admin.<action>` (`haikyo.jei.admin.*`) | `op` | JEI admin buttons: `time`, `weather`, `gamemode`, `heal`, `tp_spawn`, `clear_inventory` (also needs `admin_tools: true`). |
+| `haikyo.map.teleport` | `op` | Teleport from the map when the rule has `map.teleport: server`. |
+| `haikyo.map.drawings.moderate` | `op` | Edit or erase anyone's shared drawings. |
+| `haikyo.tier.*` | `false` | Conventional prefix for `mods.tiers[].permission`; every tier permission is declared `default: false`. |
+
+On Fabric, these nodes are resolved through LuckPerms when installed; otherwise op level 2 grants the `op`
+nodes, `haikyo.replay.optout` is granted to everyone and tier nodes are never granted.
 
 ### Parent Permission (Paper/Folia)
 
 - `haikyo.admin` (`default: op`) grants all `haikyo.command.*` and `haikyo.admin.*` permissions.
+- The `/haikyo` command itself has no command-level permission, so players can use `replay optout` and `map accept`; every admin subcommand checks its own permission.
 
 ## Velocity (`/haikyoproxy`, alias `/hkp`)
 
