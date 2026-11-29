@@ -34,6 +34,15 @@ import dev.haikyo.paper.anticheat.GrimAdapter;
 import dev.haikyo.paper.anticheat.VulcanAdapter;
 import dev.haikyo.paper.compat.PlatformCompat;
 import dev.haikyo.paper.compat.PlatformScheduler;
+import dev.haikyo.api.mods.HaikyoModsApi;
+import dev.haikyo.api.mods.HaikyoModsApiProvider;
+import dev.haikyo.core.lod.LodWorldAccess;
+import dev.haikyo.core.mods.EffectiveRuleResolver;
+import dev.haikyo.core.mods.ModsV2Service;
+import dev.haikyo.paper.mods.ModsV2Listener;
+import dev.haikyo.paper.mods.PaperLodWorlds;
+import dev.haikyo.paper.mods.PaperModActions;
+import dev.haikyo.paper.mods.PaperModPlatform;
 import dev.haikyo.paper.mods.WaypointsMod;
 import dev.haikyo.paper.permissions.HaikyoPermissionManager;
 import dev.haikyo.paper.permissions.LuckPermsHook;
@@ -83,6 +92,10 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
     private HaikyoPermissionManager permissionManager;
     private LuckPermsHook.Handle luckPermsHandle;
     private PlatformScheduler.CancellableTask reportSweepTask;
+    private PaperModPlatform modPlatform;
+    private PaperLodWorlds lodWorlds;
+    private ModsV2Service modsV2;
+    private ModsV2Listener modsV2Listener;
 
     @Override
     public void onEnable() {
@@ -142,9 +155,12 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
             }
         });
 
+        // Mods v2: per-player effective rules + jei/map/replay/lod endpoints
+        enableModsV2(cfg);
+
         // Built-in extra permissions (Folia-safe & 1.8-compatible) & optional LuckPerms contexts
         this.permissionManager = new HaikyoPermissionManager(this, trustManager);
-        this.luckPermsHandle = LuckPermsHook.tryRegister(trustManager, getLogger());
+        this.luckPermsHandle = LuckPermsHook.tryRegister(trustManager, getLogger(), this);
         if (this.luckPermsHandle != null) {
             getLogger().info("Hooked into LuckPerms context calculator (haikyo-client, haikyo-attested, haikyo-trust, haikyo-channel).");
         }
@@ -215,8 +231,104 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
                 + ", mod-rules=" + cfg.modRules().size() + ")");
     }
 
+    private void enableModsV2(HaikyoConfig cfg) {
+        declareTierPermissions(cfg);
+        this.modPlatform = new PaperModPlatform(trustManager, () -> localization, getLogger());
+        this.lodWorlds = new PaperLodWorlds(this, () -> trustManager.config().serverId());
+        trustManager.setEffectiveRulesResolver(playerId -> {
+            final Player p = Bukkit.getPlayer(playerId);
+            if (p == null) {
+                return EffectiveRuleResolver.resolve(trustManager.config().modRulesConfig(), EffectiveRuleResolver.NONE);
+            }
+            final String cachedName = modPlatform.worldNameOf(playerId);
+            final String cachedKey = modPlatform.worldKeyOf(playerId);
+            return EffectiveRuleResolver.resolve(trustManager.config().modRulesConfig(), new EffectiveRuleResolver.PlayerContext() {
+                @Override
+                public String world() {
+                    return cachedName != null ? cachedName : p.getWorld().getName();
+                }
+
+                @Override
+                public String worldKey() {
+                    return cachedKey != null ? cachedKey : PlatformCompat.worldKey(p.getWorld());
+                }
+
+                @Override
+                public boolean hasPermission(String node) {
+                    return p.hasPermission(node);
+                }
+            });
+        });
+        PaperModActions actions = new PaperModActions(this, modPlatform);
+        // LOD world of a player (by the event-fed world cache, safe off-thread)
+        java.util.function.Function<UUID, LodWorldAccess> playerWorlds = playerId -> {
+            String name = modPlatform.worldNameOf(playerId);
+            org.bukkit.World w = name == null ? null : Bukkit.getWorld(name);
+            return w == null ? null : lodWorlds.apply(w.getUID());
+        };
+        this.modsV2 = new ModsV2Service(trustManager, modPlatform, getDataFolder().toPath(),
+                actions, actions, actions, playerWorlds);
+        modsV2.enable();
+        this.modsV2Listener = new ModsV2Listener(this, modsV2, modPlatform, lodWorlds);
+        modsV2Listener.register();
+        Bukkit.getServicesManager().register(HaikyoModsApi.class, modsV2, this, ServicePriority.Normal);
+        HaikyoModsApiProvider.register(modsV2);
+        if (cfg.modsV2().lod().enabled() && cfg.modsV2().lod().pregenerate()) {
+            final int radius = cfg.modsV2().lod().pregenerateRadius();
+            PlatformScheduler.runGlobal(this, () -> {
+                for (org.bukkit.World w : Bukkit.getWorlds()) {
+                    LodWorldAccess access = lodWorlds.apply(w.getUID());
+                    if (access == null || modsV2.lodService().generator().cache().readPregenRadius(access.folderName()) >= radius) {
+                        continue;
+                    }
+                    org.bukkit.Location spawn = w.getSpawnLocation();
+                    getLogger().info("LOD pregeneration started for " + w.getName() + " (radius " + radius + " chunks)");
+                    modsV2.lodService().startPregen(access, spawn.getBlockX() >> 4, spawn.getBlockZ() >> 4, radius,
+                            2, (done) -> getLogger().info("LOD pregeneration finished for " + w.getName()));
+                }
+            });
+        }
+    }
+
+    /**
+     * Declares every {@code mods.tiers[].permission} with default {@code false}: Bukkit grants undeclared
+     * permissions to operators, which would silently put every op into every tier.
+     */
+    private void declareTierPermissions(HaikyoConfig cfg) {
+        for (String node : cfg.modRulesConfig().tierPermissions()) {
+            try {
+                if (Bukkit.getPluginManager().getPermission(node) == null) {
+                    Bukkit.getPluginManager().addPermission(
+                            new org.bukkit.permissions.Permission(node, org.bukkit.permissions.PermissionDefault.FALSE));
+                }
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+    }
+
+    public ModsV2Service modsV2() {
+        return modsV2;
+    }
+
+    public PaperModPlatform modPlatform() {
+        return modPlatform;
+    }
+
+    public PaperLodWorlds lodWorlds() {
+        return lodWorlds;
+    }
+
     @Override
     public void onDisable() {
+        if (modsV2Listener != null) {
+            modsV2Listener.unregister();
+            modsV2Listener = null;
+        }
+        if (modsV2 != null) {
+            HaikyoModsApiProvider.unregister(modsV2);
+            Bukkit.getServicesManager().unregister(HaikyoModsApi.class, modsV2);
+            modsV2.disable();
+        }
         if (reportSweepTask != null) {
             reportSweepTask.cancel();
             reportSweepTask = null;
@@ -276,6 +388,10 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         }
         if (permissionManager != null) {
             permissionManager.syncAllOnline();
+        }
+        declareTierPermissions(cfg);
+        if (modsV2 != null) {
+            modsV2.reload();
         }
         for (Player p : Bukkit.getOnlinePlayers()) {
             if (trustManager.isHaikyoClient(p.getUniqueId())) {

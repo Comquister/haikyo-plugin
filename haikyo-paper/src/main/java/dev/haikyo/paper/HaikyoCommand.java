@@ -45,15 +45,17 @@ import java.util.function.Consumer;
 
 /**
  * {@code /haikyo} command executor & tab completer supporting {@code status}, {@code info},
- * {@code hwid}, {@code screenshot}, {@code voice}, {@code pardon}, {@code suspect}, and
- * {@code reload} in {@code en_us}, {@code pt_br}, and {@code es_es} across Minecraft 1.8 - 26.3.
+ * {@code hwid}, {@code screenshot}, {@code voice}, {@code pardon}, {@code suspect}, {@code reload},
+ * {@code rules}, {@code lod}, {@code replay} and {@code map} in {@code en_us}, {@code pt_br}, and {@code es_es} across Minecraft 1.8 - 26.3.
  */
 public final class HaikyoCommand implements CommandExecutor, TabCompleter {
 
     private final HaikyoPaperPlugin plugin;
+    private final ModsV2Command modsV2;
 
     public HaikyoCommand(HaikyoPaperPlugin plugin) {
         this.plugin = plugin;
+        this.modsV2 = new ModsV2Command(plugin, (to, key, args) -> send(to, resolveLocale(to), key, args));
     }
 
     @Override
@@ -88,6 +90,18 @@ public final class HaikyoCommand implements CommandExecutor, TabCompleter {
                 break;
             case "reload":
                 handleReload(sender, locale);
+                break;
+            case "rules":
+                modsV2.rules(sender, args);
+                break;
+            case "lod":
+                modsV2.lod(sender, args);
+                break;
+            case "replay":
+                modsV2.replay(sender, args);
+                break;
+            case "map":
+                modsV2.map(sender, args);
                 break;
             default:
                 send(sender, locale, "command.usage");
@@ -417,9 +431,13 @@ public final class HaikyoCommand implements CommandExecutor, TabCompleter {
             if (sender.hasPermission("haikyo.command.pardon")) subs.add("pardon");
             if (sender.hasPermission("haikyo.command.suspect")) subs.add("suspect");
             if (sender.hasPermission("haikyo.command.reload")) subs.add("reload");
+            modsV2.addSubcommands(sender, subs);
             return filterPrefix(subs, args[0]);
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
+        if ("rules".equals(sub) || "lod".equals(sub) || "replay".equals(sub) || "map".equals(sub)) {
+            return filterPrefix(modsV2.complete(sender, sub, args), args[args.length - 1]);
+        }
         if (args.length == 2) {
             if ("voice".equals(sub) && sender.hasPermission("haikyo.admin.voice")) {
                 return filterPrefix(Arrays.asList("mute", "unmute", "forcemute"), args[1]);

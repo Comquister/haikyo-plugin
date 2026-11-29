@@ -60,7 +60,107 @@ public final class PlatformCompat {
     private static final Method META_GET_AUTHORS =
             PLUGIN_GET_META == null ? null : findMethod(PLUGIN_GET_META.getReturnType(), "getAuthors");
 
+    private static final Class<?> GSON_SERIALIZER_CLASS =
+            findClass("net.kyori.adventure.text.serializer.gson.GsonComponentSerializer");
+    private static final Method GSON_SERIALIZER_GET = findMethod(GSON_SERIALIZER_CLASS, "gson");
+    private static final Method GSON_DESERIALIZE = findMethod(GSON_SERIALIZER_CLASS, "deserialize", Object.class);
+    private static final Class<?> BUNGEE_SERIALIZER_CLASS = findClass("net.md_5.bungee.chat.ComponentSerializer");
+    private static final Method BUNGEE_PARSE = findMethod(BUNGEE_SERIALIZER_CLASS, "parse", String.class);
+    private static final Method ENTITY_TELEPORT_ASYNC = findMethod(org.bukkit.entity.Entity.class, "teleportAsync", org.bukkit.Location.class);
+    private static final Method WORLD_GET_KEY = findMethod(org.bukkit.World.class, "getKey");
+    private static final Method WORLD_GET_MIN_HEIGHT = findMethod(org.bukkit.World.class, "getMinHeight");
+
     private PlatformCompat() {
+    }
+
+    /**
+     * Sends a JSON text component (click/hover events) using Adventure (Paper 1.16.5+) or the
+     * BungeeCord chat API (Spigot); returns {@code false} if neither is available.
+     */
+    public static boolean sendJsonMessage(Player player, String json) {
+        if (player == null || json == null) {
+            return false;
+        }
+        if (GSON_SERIALIZER_GET != null && GSON_DESERIALIZE != null && SENDER_SEND_COMPONENT != null) {
+            try {
+                Object serializer = GSON_SERIALIZER_GET.invoke(null);
+                Object comp = GSON_DESERIALIZE.invoke(serializer, json);
+                SENDER_SEND_COMPONENT.invoke(player, comp);
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (BUNGEE_PARSE != null && PLAYER_SPIGOT != null) {
+            try {
+                Object comps = BUNGEE_PARSE.invoke(null, json);
+                Object spigot = PLAYER_SPIGOT.invoke(player);
+                Method send = PLAYER_SPIGOT.getReturnType().getMethod("sendMessage", comps.getClass());
+                send.invoke(spigot, comps);
+                return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Teleports with Paper's {@code teleportAsync} (required on Folia), falling back to the synchronous
+     * {@link Player#teleport} on Spigot/legacy. Must be called on the player's thread.
+     */
+    @SuppressWarnings("unchecked")
+    public static java.util.concurrent.CompletableFuture<Boolean> teleport(Player player, org.bukkit.Location to) {
+        if (ENTITY_TELEPORT_ASYNC != null) {
+            try {
+                Object f = ENTITY_TELEPORT_ASYNC.invoke(player, to);
+                if (f instanceof java.util.concurrent.CompletableFuture<?>) {
+                    return (java.util.concurrent.CompletableFuture<Boolean>) f;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return java.util.concurrent.CompletableFuture.completedFuture(Boolean.valueOf(player.teleport(to)));
+    }
+
+    /**
+     * Dimension key of a world: {@code World#getKey()} on 1.16.5+ ({@code minecraft:overworld} for the
+     * default world), otherwise derived from the environment for the three vanilla worlds.
+     */
+    public static String worldKey(org.bukkit.World world) {
+        if (world == null) {
+            return null;
+        }
+        if (WORLD_GET_KEY != null) {
+            try {
+                Object k = WORLD_GET_KEY.invoke(world);
+                if (k != null) {
+                    return k.toString();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        java.util.List<org.bukkit.World> worlds = Bukkit.getWorlds();
+        String main = worlds.isEmpty() ? "world" : worlds.get(0).getName();
+        String name = world.getName();
+        if (name.equals(main)) {
+            return "minecraft:overworld";
+        }
+        if (name.equals(main + "_nether")) {
+            return "minecraft:the_nether";
+        }
+        if (name.equals(main + "_the_end")) {
+            return "minecraft:the_end";
+        }
+        return "minecraft:" + name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_./-]", "_");
+    }
+
+    public static int minHeight(org.bukkit.World world) {
+        if (WORLD_GET_MIN_HEIGHT != null) {
+            try {
+                return ((Number) WORLD_GET_MIN_HEIGHT.invoke(world)).intValue();
+            } catch (Throwable ignored) {
+            }
+        }
+        return 0;
     }
 
     /**

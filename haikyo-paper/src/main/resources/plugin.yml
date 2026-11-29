@@ -16,8 +16,7 @@ softdepend:
 commands:
   haikyo:
     description: Manage Haikyo client integration, player trust status, admin tools, voice moderation, and pardons.
-    usage: /haikyo <status [player] | info <player> | hwid <player> | screenshot <player> | voice <mute|unmute|forcemute> <player> | pardon <player> | suspect <player> [reason] | reload>
-    permission: haikyo.command.status
+    usage: /haikyo <status [player] | info <player> | hwid <player> | screenshot <player> | voice <mute|unmute|forcemute> <player> | pardon <player> | suspect <player> [reason] | reload | rules <player> | lod <pregen|purge|status|cancel> <world> [radius] | map <marker|area> <add|remove|list> | map accept <id> | replay optout>
 
 permissions:
   haikyo.admin:
@@ -31,6 +30,9 @@ permissions:
       haikyo.admin.info: true
       haikyo.admin.screenshot: true
       haikyo.admin.voice: true
+      haikyo.command.rules: true
+      haikyo.command.lod: true
+      haikyo.command.map: true
   haikyo.command.status:
     description: View Haikyo client and attestation status of online players.
     default: op
@@ -52,3 +54,49 @@ permissions:
   haikyo.admin.voice:
     description: Moderate Simple Voice Chat players via Haikyo (/haikyo voice).
     default: op
+  haikyo.command.rules:
+    description: Show a player's effective (per-player) mod rules (/haikyo rules).
+    default: op
+  haikyo.command.lod:
+    description: Pre-generate, inspect and purge the server LOD cache (/haikyo lod).
+    default: op
+  haikyo.command.map:
+    description: Manage server map markers and areas (/haikyo map marker|area).
+    default: op
+  haikyo.replay.optout:
+    description: Opt out of being shown in other players' replays (/haikyo replay optout).
+    default: true
+  haikyo.jei.give:
+    description: Receive items from the JEI overlay when jei.cheat is "server".
+    default: op
+  haikyo.jei.admin.*:
+    description: All JEI admin buttons (time, weather, gamemode, heal, tp_spawn, clear_inventory).
+    default: op
+    children:
+      haikyo.jei.admin.time: true
+      haikyo.jei.admin.weather: true
+      haikyo.jei.admin.gamemode: true
+      haikyo.jei.admin.heal: true
+      haikyo.jei.admin.tp_spawn: true
+      haikyo.jei.admin.clear_inventory: true
+  haikyo.jei.admin.time:
+    default: op
+  haikyo.jei.admin.weather:
+    default: op
+  haikyo.jei.admin.gamemode:
+    default: op
+  haikyo.jei.admin.heal:
+    default: op
+  haikyo.jei.admin.tp_spawn:
+    default: op
+  haikyo.jei.admin.clear_inventory:
+    default: op
+  haikyo.map.teleport:
+    description: Teleport from the full-screen map when map.teleport is "server".
+    default: op
+  haikyo.map.drawings.moderate:
+    description: Edit or erase any player's shared map drawings.
+    default: op
+  haikyo.tier.*:
+    description: Permission tiers for mods.tiers (e.g. haikyo.tier.vip). Never granted by default.
+    default: false

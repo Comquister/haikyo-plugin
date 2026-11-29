@@ -26,6 +26,8 @@ import net.luckperms.api.context.ContextCalculator;
 import net.luckperms.api.context.ContextConsumer;
 import net.luckperms.api.context.ContextSet;
 import net.luckperms.api.context.ImmutableContextSet;
+import net.luckperms.api.event.EventSubscription;
+import net.luckperms.api.event.user.UserDataRecalculateEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
@@ -50,11 +52,19 @@ public final class LuckPermsHook {
     }
 
     public static Handle tryRegister(TrustManager trustManager, Logger logger) {
+        return tryRegister(trustManager, logger, null);
+    }
+
+    /**
+     * Registers the context calculator and, when {@code plugin} is given, re-sends per-player
+     * {@code mods_rules} whenever LuckPerms recalculates a user's permissions (tier changes).
+     */
+    public static Handle tryRegister(TrustManager trustManager, Logger logger, org.bukkit.plugin.Plugin plugin) {
         if (!Bukkit.getPluginManager().isPluginEnabled("LuckPerms")) {
             return null;
         }
         try {
-            return Registrar.register(trustManager);
+            return Registrar.register(trustManager, plugin);
         } catch (Throwable t) {
             logger.fine("LuckPerms API unavailable: " + t.getMessage());
             return null;
@@ -62,10 +72,20 @@ public final class LuckPermsHook {
     }
 
     private static final class Registrar {
-        static Handle register(TrustManager trustManager) {
+        static Handle register(TrustManager trustManager, org.bukkit.plugin.Plugin plugin) {
             LuckPerms lp = LuckPermsProvider.get();
             CalculatorImpl calc = new CalculatorImpl(trustManager);
             lp.getContextManager().registerCalculator(calc);
+            final EventSubscription<UserDataRecalculateEvent> sub = plugin == null ? null
+                    : lp.getEventBus().subscribe(plugin, UserDataRecalculateEvent.class, e -> {
+                        try {
+                            UUID id = e.getUser().getUniqueId();
+                            if (Bukkit.getPlayer(id) != null) {
+                                trustManager.refreshModRules(id);
+                            }
+                        } catch (RuntimeException ignored) {
+                        }
+                    });
             return new Handle() {
                 @Override
                 public void signalPlayerUpdate(UUID playerId) {
@@ -80,6 +100,12 @@ public final class LuckPermsHook {
                     try {
                         lp.getContextManager().unregisterCalculator(calc);
                     } catch (Throwable ignored) {
+                    }
+                    if (sub != null) {
+                        try {
+                            sub.close();
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
             };

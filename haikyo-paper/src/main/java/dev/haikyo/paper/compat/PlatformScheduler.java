@@ -73,6 +73,14 @@ public final class PlatformScheduler {
                     long.class
             );
 
+    private static final Method BUKKIT_GET_GLOBAL_SCHEDULER = findMethod(Bukkit.class, "getGlobalRegionScheduler");
+    private static final Method GLOBAL_RUN = BUKKIT_GET_GLOBAL_SCHEDULER == null ? null
+            : findMethod(BUKKIT_GET_GLOBAL_SCHEDULER.getReturnType(), "run", Plugin.class, Consumer.class);
+    private static final Method BUKKIT_GET_REGION_SCHEDULER = findMethod(Bukkit.class, "getRegionScheduler");
+    private static final Method REGION_RUN = BUKKIT_GET_REGION_SCHEDULER == null ? null
+            : findMethod(BUKKIT_GET_REGION_SCHEDULER.getReturnType(), "run",
+                    Plugin.class, org.bukkit.World.class, int.class, int.class, Consumer.class);
+
     private static final boolean REGIONIZED_AVAILABLE =
             BUKKIT_GET_ASYNC_SCHEDULER != null
                     && ENTITY_GET_SCHEDULER != null
@@ -133,6 +141,46 @@ public final class PlatformScheduler {
             }
         }
         Bukkit.getScheduler().runTaskLater(plugin, action, ticks);
+    }
+
+    /**
+     * Runs a task on the global region (Folia) or the main thread (legacy): world time/weather.
+     */
+    public static void runGlobal(Plugin plugin, Runnable action) {
+        if (action == null) {
+            return;
+        }
+        if (REGIONIZED_AVAILABLE && GLOBAL_RUN != null) {
+            try {
+                Object scheduler = BUKKIT_GET_GLOBAL_SCHEDULER.invoke(null);
+                Consumer<Object> taskConsumer = ignored -> action.run();
+                GLOBAL_RUN.invoke(scheduler, plugin, taskConsumer);
+                return;
+            } catch (Throwable t) {
+                throw new IllegalStateException("Failed to dispatch task on Folia global scheduler", t);
+            }
+        }
+        Bukkit.getScheduler().runTask(plugin, action);
+    }
+
+    /**
+     * Runs a task on the region owning a chunk (Folia) or the main thread (legacy).
+     */
+    public static void runAtChunk(Plugin plugin, org.bukkit.World world, int chunkX, int chunkZ, Runnable action) {
+        if (action == null || world == null) {
+            return;
+        }
+        if (REGIONIZED_AVAILABLE && REGION_RUN != null) {
+            try {
+                Object scheduler = BUKKIT_GET_REGION_SCHEDULER.invoke(null);
+                Consumer<Object> taskConsumer = ignored -> action.run();
+                REGION_RUN.invoke(scheduler, plugin, world, Integer.valueOf(chunkX), Integer.valueOf(chunkZ), taskConsumer);
+                return;
+            } catch (Throwable t) {
+                throw new IllegalStateException("Failed to dispatch task on Folia region scheduler", t);
+            }
+        }
+        Bukkit.getScheduler().runTask(plugin, action);
     }
 
     /**
