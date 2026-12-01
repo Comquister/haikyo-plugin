@@ -194,6 +194,11 @@ public final class HaikyoVelocityPlugin {
         Player player = event.getPlayer();
         UUID playerId = player.getUniqueId();
         trustManager.onPlayerJoin(playerId, player.getUsername());
+        Optional<String> blocked = trustManager.checkJoinBlocked(playerId);
+        if (blocked.isPresent()) {
+            kickPlayerLocalized(playerId, "kick.suspect_blocked", blocked.get());
+            return;
+        }
 
         // Delay hello briefly so client finishes channel negotiation
         server.getScheduler().buildTask(this, () -> {
@@ -319,7 +324,7 @@ public final class HaikyoVelocityPlugin {
                     ? localization.defaultLocale()
                     : Localization.normalizeLocale(playerLocale.toLanguageTag());
             String downloadUrl = trustManager.config().downloadUrl();
-            String msg = "kick.attestation_failed".equals(reasonKey)
+            String msg = ("kick.attestation_failed".equals(reasonKey) || "kick.suspect_blocked".equals(reasonKey))
                     ? localization.getForLocale(locale, reasonKey, detail, downloadUrl)
                     : localization.getForLocale(locale, reasonKey, downloadUrl);
             player.disconnect(Component.text(msg));

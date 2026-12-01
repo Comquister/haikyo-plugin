@@ -76,6 +76,8 @@ public final class HaikyoConfig {
     private final PermissionsConfig permissions;
     private final ModRulesConfig modRulesConfig;
     private final ModsV2Config modsV2;
+    /** {@code anticheat.block-suspect}: kick SUSPECT players and keep them out until pardoned. */
+    private boolean blockSuspect;
 
     public HaikyoConfig(
             String language,
@@ -292,6 +294,13 @@ public final class HaikyoConfig {
     public List<WaypointMarker> waypointMarkers() { return waypointMarkers; }
     public double samplingFraction() { return samplingFraction; }
     public boolean promoteSuspectToRequire() { return promoteSuspectToRequire; }
+    public boolean blockSuspect() { return blockSuspect; }
+
+    /** Sets {@code anticheat.block-suspect} (parsed after construction) and returns this config. */
+    public HaikyoConfig withBlockSuspect(boolean value) {
+        this.blockSuspect = value;
+        return this;
+    }
     public boolean useInputTelemetry() { return useInputTelemetry; }
     public AnticheatCheckTable checkTable() { return checkTable; }
     public boolean genericAdapterEnabled() { return genericAdapterEnabled; }
@@ -626,7 +635,7 @@ public final class HaikyoConfig {
                 JsonCodec.asStringList(permMap, "on-attested")
         );
 
-        return new HaikyoConfig(
+        HaikyoConfig parsed = new HaikyoConfig(
                 language,
                 role,
                 normAddr,
@@ -659,5 +668,6 @@ public final class HaikyoConfig {
                 ModRulesConfig.fromModsSection(Collections.unmodifiableMap(modRules), modsMap),
                 ModsV2Config.fromModsSection(modsMap)
         );
+        return parsed.withBlockSuspect(JsonCodec.asBoolean(acMap, "block-suspect", false));
     }
 }

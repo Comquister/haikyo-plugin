@@ -49,6 +49,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -387,6 +388,84 @@ class TrustAndModsEngineTest {
         proxy.handleClientMessage(player, HaikyoChannels.ATTEST, encodeReportFrame(report));
         assertEquals(TrustLevel.ATTESTED, proxy.getTrustLevel(player));
         assertTrue(proxy.getPlayerSession(player).orElseThrow().signals().isEmpty());
+    }
+
+    @Test
+    void resourcePackSignalsNeverMakePlayerSuspect(@TempDir Path tmp) throws Exception {
+        KeyPair kp = generateEd25519KeyPair();
+        String pubB64 = Base64.getEncoder().encodeToString(kp.getPublic().getEncoded());
+        MutableClock clock = new MutableClock(Instant.ofEpochSecond(1_800_000_000L));
+        RequiresHaikyoStore store = new RequiresHaikyoStore(tmp.resolve("requires-haikyo.json"));
+
+        TrustManager proxy = new TrustManager(
+                testConfig("k1", pubB64, 0.0, "proxy-secret"),
+                TrustManager.ServerRole.PROXY, "0.1.0", store,
+                (p, c, d) -> true, null, null, clock, () -> 0.5
+        );
+        UUID player = UUID.randomUUID();
+        proxy.onPlayerJoin(player, "PackPlayer");
+        var ch = proxy.issueAttestChallenge(player);
+        String tok = signToken(kp, "k1", "v2026.11.22", player, Hex.decode(ch.nonceHex()),
+                "play.test.local:25565", clock.instant().getEpochSecond() - 1, clock.instant().getEpochSecond() + 120);
+        proxy.handleClientMessage(player, HaikyoChannels.ATTEST,
+                WireFrame.encodeUnfragmented(HaikyoChannels.PKT_ATTEST_RESPONSE, new ProtocolMessages.AttestResponse(tok, null).encodeJson()));
+        assertEquals(TrustLevel.ATTESTED, proxy.getTrustLevel(player));
+
+        byte[] sessionKey = Hex.decode(ch.sessionKeyHex());
+        ProtocolMessages.IntegrityReport packs = buildSignedReport(
+                1, clock.instant().getEpochSecond(), Map.of(), false,
+                List.of("unapproved_pack:file/uniquedark-lite-2.9.1.zip",
+                        "xray_transparent_block:stone",
+                        "asset_modified:block/stone.png"),
+                sessionKey
+        );
+        proxy.handleClientMessage(player, HaikyoChannels.ATTEST, encodeReportFrame(packs));
+        assertEquals(TrustLevel.ATTESTED, proxy.getTrustLevel(player));
+        assertTrue(proxy.getPlayerSession(player).orElseThrow().signals().isEmpty());
+
+        // Any other client signal still demotes.
+        ProtocolMessages.IntegrityReport injected = buildSignedReport(
+                2, clock.instant().getEpochSecond(), Map.of(), false,
+                List.of("unknown_module:evil.dll"), sessionKey
+        );
+        proxy.handleClientMessage(player, HaikyoChannels.ATTEST, encodeReportFrame(injected));
+        assertEquals(TrustLevel.SUSPECT, proxy.getTrustLevel(player));
+    }
+
+    @Test
+    void blockSuspectKicksAndKeepsPlayerOutUntilPardon(@TempDir Path tmp) throws Exception {
+        KeyPair kp = generateEd25519KeyPair();
+        String pubB64 = Base64.getEncoder().encodeToString(kp.getPublic().getEncoded());
+        MutableClock clock = new MutableClock(Instant.ofEpochSecond(1_800_000_000L));
+        RequiresHaikyoStore store = new RequiresHaikyoStore(tmp.resolve("requires-haikyo.json"));
+        List<String> kicks = new ArrayList<>();
+
+        TrustManager off = new TrustManager(
+                testConfig("k1", pubB64, 0.0, "proxy-secret"),
+                TrustManager.ServerRole.STANDALONE, "0.1.0", store,
+                (p, c, d) -> true, (p, k, d) -> kicks.add(k), null, clock, () -> 0.5
+        );
+        UUID player = UUID.randomUUID();
+        off.onPlayerJoin(player, "Blocked");
+        off.markSuspect(player, "manual_command");
+        assertTrue(kicks.isEmpty());
+        assertTrue(off.checkJoinBlocked(player).isEmpty());
+
+        TrustManager on = new TrustManager(
+                testConfig("k1", pubB64, 0.0, "proxy-secret").withBlockSuspect(true),
+                TrustManager.ServerRole.STANDALONE, "0.1.0", store,
+                (p, c, d) -> true, (p, k, d) -> kicks.add(k + "|" + d), null, clock, () -> 0.5
+        );
+        on.onPlayerJoin(player, "Blocked");
+        assertTrue(on.checkJoinBlocked(player).isEmpty());
+        on.markSuspect(player, "manual_command");
+        assertEquals(List.of("kick.suspect_blocked|suspect:manual_command"), kicks);
+        assertEquals(TrustLevel.SUSPECT, on.getTrustLevel(player));
+        on.onPlayerQuit(player);
+
+        assertEquals(Optional.of("blocked_suspect:suspect:manual_command"), on.checkJoinBlocked(player));
+        assertTrue(on.pardonPlayer("Blocked").isPresent());
+        assertTrue(on.checkJoinBlocked(player).isEmpty());
     }
 
     private static ProtocolMessages.IntegrityReport buildSignedReport(

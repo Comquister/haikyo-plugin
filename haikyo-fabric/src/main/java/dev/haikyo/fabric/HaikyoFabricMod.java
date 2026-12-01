@@ -206,6 +206,11 @@ public final class HaikyoFabricMod implements ModInitializer {
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayer player = handler.getPlayer();
             trustManager.onPlayerJoin(player.getUUID(), player.getGameProfile().name());
+            Optional<String> blocked = trustManager.checkJoinBlocked(player.getUUID());
+            if (blocked.isPresent()) {
+                kickPlayerLocalized(player.getUUID(), "kick.suspect_blocked", blocked.get());
+                return;
+            }
             pendingHelloTick.put(player.getUUID(), serverTicks + 2L);
             modsV2.track(player);
             modsV2.service().onJoin(player.getUUID());
@@ -387,7 +392,7 @@ public final class HaikyoFabricMod implements ModInitializer {
             }
             String locale = Localization.normalizeLocale(player.clientInformation().language());
             String url = trustManager.config().downloadUrl();
-            String msg = "kick.attestation_failed".equals(reasonKey)
+            String msg = ("kick.attestation_failed".equals(reasonKey) || "kick.suspect_blocked".equals(reasonKey))
                     ? localization.getForLocale(locale, reasonKey, detail, url)
                     : localization.getForLocale(locale, reasonKey, url);
             player.connection.disconnect(Component.literal(msg));

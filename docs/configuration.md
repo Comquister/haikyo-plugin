@@ -166,6 +166,7 @@ verified bit-exact against the Rust client test vector.
 |---|---|---|---|
 | `anticheat.sampling-fraction` | double | `0.05` | Fraction of `ATTESTED` players (0.0–1.0) randomly selected to run ALL checks unrelaxed for ongoing false-positive measurement and integrity auditing. |
 | `anticheat.promote-suspect-to-require` | boolean | `true` | Automatically adds players flagged by `always` checks or `/haikyo suspect` to `requires-haikyo.json`. |
+| `anticheat.block-suspect` | boolean | `false` | Kicks a player the moment they become `SUSPECT` (`/haikyo suspect`, a client signal, an `always` check flag, a missing integrity report) and keeps them out until `/haikyo pardon`. Blocked players are kept in `requires-haikyo.json` and synced to the proxy. Enable it on the Velocity proxy too, where client signals and missing reports are judged. Resource packs never make a player suspect. |
 | `anticheat.use-input-telemetry` | boolean | `true` | Verifies signed `haikyo:ac` per-tick gameplay inputs (movement/look/attack/use only — never chat/text keys) to corroborate relaxed flags. |
 | `anticheat.checks.<ac>.<check>` | `always` \| `relaxed` | `always` | Classifies checks per anticheat (`grim`, `vulcan`, `generic`). Supports trailing `*` wildcards (e.g. `aim*`). Unlisted checks ALWAYS default to `always`. |
 | `anticheat.generic-adapter.enabled` | boolean | `false` | Enables command-based flag filtering for other anticheats. |

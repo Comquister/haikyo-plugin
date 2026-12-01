@@ -422,6 +422,11 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
         trustManager.onPlayerJoin(player.getUniqueId(), player.getName());
+        Optional<String> blocked = trustManager.checkJoinBlocked(player.getUniqueId());
+        if (blocked.isPresent()) {
+            kickPlayerLocalized(player.getUniqueId(), "kick.suspect_blocked", blocked.get());
+            return;
+        }
         scheduleHandshake(player);
     }
 
@@ -546,7 +551,7 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
             }
             String locale = PlatformCompat.getPlayerLocale(player, localization.defaultLocale());
             String downloadUrl = trustManager.config().downloadUrl();
-            String msg = "kick.attestation_failed".equals(reasonKey)
+            String msg = ("kick.attestation_failed".equals(reasonKey) || "kick.suspect_blocked".equals(reasonKey))
                     ? localization.getForLocale(locale, reasonKey, detail, downloadUrl)
                     : localization.getForLocale(locale, reasonKey, downloadUrl);
             PlatformCompat.kickPlayer(player, msg);

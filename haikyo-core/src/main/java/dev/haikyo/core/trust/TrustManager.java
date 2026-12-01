@@ -1073,7 +1073,7 @@ public final class TrustManager implements HaikyoApi {
             transitionToSuspect(s, "", "agent_control_enabled", "Client reported Agent Control (--control) enabled");
         }
         for (String sig : report.signals()) {
-            if (!Java8Compat.isBlank(sig)) {
+            if (!Java8Compat.isBlank(sig) && !isResourcePackSignal(sig)) {
                 transitionToSuspect(s, "", "client_signal:" + sig, "Client integrity signal: " + sig);
             }
         }
@@ -1280,6 +1280,18 @@ public final class TrustManager implements HaikyoApi {
     // Internal helpers
     // -------------------------------------------------------------------------
 
+    /**
+     * Resource packs never make a player suspect. The client's occluder lock already draws every
+     * block that hides things closed and opaque, so an x-ray pack does nothing whatever it is
+     * called. Older clients (up to v0.1.33) still report pack names and textures; drop those here.
+     */
+    static boolean isResourcePackSignal(String signal) {
+        String sig = signal.trim();
+        return sig.startsWith("unapproved_pack:")
+                || sig.startsWith("xray_transparent_block:")
+                || sig.startsWith("asset_modified:");
+    }
+
     private void transitionToSuspect(MutableSession s, String modId, String signalCode, String detail) {
         Instant now = clock.instant();
         TrustLevel prev;
@@ -1302,6 +1314,37 @@ public final class TrustManager implements HaikyoApi {
             emitTrustChange(s.playerId, prev, TrustLevel.SUSPECT, signalCode);
             sendAttestResult(s.playerId, s.attestedAt != null, TrustLevel.SUSPECT, signalCode);
         }
+        if (config.blockSuspect()) {
+            blockSuspect(s, signalCode);
+        }
+    }
+
+    /**
+     * {@code anticheat.block-suspect}: records the player in {@code requires-haikyo.json} (the list
+     * of players marked suspect, synced to the proxy) and kicks them. {@link #checkJoinBlocked}
+     * keeps them out until {@code /haikyo pardon}.
+     */
+    private void blockSuspect(MutableSession s, String signalCode) {
+        if (!requiresStore.isRequired(s.playerId)) {
+            String reason = "blocked_suspect:" + signalCode;
+            requiresStore.requirePlayer(s.playerId, s.playerName, reason, "block-suspect", clock.instant());
+            publishRequireSyncIfEnabled(true, s.playerId, s.playerName, reason);
+        }
+        playerKicker.kick(s.playerId, "kick.suspect_blocked", signalCode);
+    }
+
+    /**
+     * With {@code anticheat.block-suspect}, a player listed in {@code requires-haikyo.json} (marked
+     * suspect earlier, on this server or synced from another) may not join.
+     *
+     * @return the reason recorded when the player was marked suspect (kick with
+     *         {@code kick.suspect_blocked}), or empty if the player may join
+     */
+    public Optional<String> checkJoinBlocked(UUID playerId) {
+        if (playerId == null || !config.blockSuspect()) {
+            return Optional.empty();
+        }
+        return requiresStore.get(playerId).map(e -> e.reason() == null ? "" : e.reason());
     }
 
     private void emitTrustChange(UUID playerId, TrustLevel prev, TrustLevel current, String reason) {
