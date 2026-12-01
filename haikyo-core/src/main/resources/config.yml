@@ -30,7 +30,9 @@ require-haikyo: false
 attestation-timeout-seconds: 15
 
 # Consent scopes requested from the client on first join.
-# Supported: version, integrity, mods, inputs
+# Supported: version, integrity, mods, inputs, environment, screenshot
+# - environment: required for /haikyo info and /haikyo hwid
+# - screenshot: required for /haikyo screenshot
 consent-scopes:
   - version
   - integrity
@@ -199,6 +201,10 @@ anticheat:
   sampling-fraction: 0.05
   # Promote players marked SUSPECT via /haikyo suspect or repeated always-check flags into requires-haikyo.json.
   promote-suspect-to-require: false
+  # A flag in an "always" check marks the player SUSPECT (and, with promote-suspect-to-require, adds them
+  # to requires-haikyo.json). Set false so the anticheat only punishes on its own and only /haikyo suspect
+  # marks players; relaxed checks keep being relaxed for attested Haikyo players.
+  always-check-suspect: true
   # Kick a player the moment they become SUSPECT (/haikyo suspect, a client signal, a flag in an
   # "always" check, a missing integrity report...) and keep them out until /haikyo pardon.
   # Blocked players are kept in requires-haikyo.json (synced to the proxy with link.sync-requires-to-proxy).

@@ -26,11 +26,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -46,13 +52,28 @@ public final class RequiresHaikyoStore {
         private final String reason;
         private final Instant addedAt;
         private final String addedBy;
+        private final Map<String, Object> details;
 
         public Entry(UUID playerId, String playerName, String reason, Instant addedAt, String addedBy) {
+            this(playerId, playerName, reason, addedAt, addedBy, null);
+        }
+
+        public Entry(UUID playerId, String playerName, String reason, Instant addedAt, String addedBy,
+                     Map<String, Object> details) {
             this.playerId = playerId;
             this.playerName = playerName;
             this.reason = reason;
             this.addedAt = addedAt;
             this.addedBy = addedBy;
+            Map<String, Object> d = new LinkedHashMap<String, Object>();
+            if (details != null) {
+                for (Map.Entry<String, Object> e : details.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null && !CORE_KEYS.contains(e.getKey())) {
+                        d.put(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            this.details = Collections.unmodifiableMap(d);
         }
 
         public UUID playerId() { return playerId; }
@@ -60,7 +81,24 @@ public final class RequiresHaikyoStore {
         public String reason() { return reason; }
         public Instant addedAt() { return addedAt; }
         public String addedBy() { return addedBy; }
+
+        /**
+         * Extra context recorded when the player was added: {@code source}, {@code server_id},
+         * {@code added_at_local}, {@code timezone}, {@code trust_level}, {@code haikyo_client},
+         * {@code client_version}, {@code client_channel}, {@code signals}...
+         */
+        public Map<String, Object> details() { return details; }
+
+        /** Server-local wall-clock time of {@link #addedAt()} ({@code yyyy-MM-dd HH:mm:ss}). */
+        public String addedAtLocal(ZoneId zone) {
+            return LOCAL_TIME.format(addedAt.atZone(zone == null ? ZoneId.systemDefault() : zone));
+        }
     }
+
+    /** Keys written by the store itself; never taken from {@link Entry#details()}. */
+    private static final Set<String> CORE_KEYS = new HashSet<String>(
+            Arrays.asList("name", "reason", "added_at", "added_by"));
+    public static final DateTimeFormatter LOCAL_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final Path filePath;
     private final Map<UUID, Entry> entries = new ConcurrentHashMap<UUID, Entry>();
@@ -92,7 +130,7 @@ public final class RequiresHaikyoStore {
                 String reason = JsonCodec.asString(m, "reason", "");
                 long addedAtEpoch = JsonCodec.asLong(m, "added_at", 0L);
                 String addedBy = JsonCodec.asString(m, "added_by", "system");
-                entries.put(uuid, new Entry(uuid, name, reason, Instant.ofEpochSecond(addedAtEpoch), addedBy));
+                entries.put(uuid, new Entry(uuid, name, reason, Instant.ofEpochSecond(addedAtEpoch), addedBy, m));
             } catch (IllegalArgumentException ignored) {
             }
         }
@@ -113,6 +151,7 @@ public final class RequiresHaikyoStore {
             obj.put("reason", e.reason());
             obj.put("added_at", e.addedAt().getEpochSecond());
             obj.put("added_by", e.addedBy());
+            obj.putAll(e.details());
             players.put(e.playerId().toString(), obj);
         }
         Map<String, Object> root = new LinkedHashMap<String, Object>();
@@ -134,12 +173,18 @@ public final class RequiresHaikyoStore {
     }
 
     public Entry requirePlayer(UUID playerId, String playerName, String reason, String addedBy, Instant now) {
+        return requirePlayer(playerId, playerName, reason, addedBy, now, null);
+    }
+
+    public Entry requirePlayer(UUID playerId, String playerName, String reason, String addedBy, Instant now,
+                               Map<String, Object> details) {
         Entry entry = new Entry(
                 playerId,
                 playerName == null ? "" : playerName,
                 reason == null ? "" : reason,
                 now == null ? Instant.now() : now,
-                addedBy == null ? "system" : addedBy
+                addedBy == null ? "system" : addedBy,
+                details
         );
         entries.put(playerId, entry);
         saveQuietly();

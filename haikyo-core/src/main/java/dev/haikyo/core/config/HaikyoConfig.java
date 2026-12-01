@@ -78,6 +78,12 @@ public final class HaikyoConfig {
     private final ModsV2Config modsV2;
     /** {@code anticheat.block-suspect}: kick SUSPECT players and keep them out until pardoned. */
     private boolean blockSuspect;
+    /**
+     * {@code anticheat.always-check-suspect}: a flag in an {@code always} check marks the player
+     * SUSPECT and adds them to {@code requires-haikyo.json}. When false the anticheat only acts on
+     * its own (Haikyo never cancels {@code always} checks) and only {@code /haikyo suspect} marks.
+     */
+    private boolean alwaysCheckSuspect = true;
 
     public HaikyoConfig(
             String language,
@@ -299,6 +305,14 @@ public final class HaikyoConfig {
     /** Sets {@code anticheat.block-suspect} (parsed after construction) and returns this config. */
     public HaikyoConfig withBlockSuspect(boolean value) {
         this.blockSuspect = value;
+        return this;
+    }
+
+    public boolean alwaysCheckSuspect() { return alwaysCheckSuspect; }
+
+    /** Sets {@code anticheat.always-check-suspect} (parsed after construction) and returns this config. */
+    public HaikyoConfig withAlwaysCheckSuspect(boolean value) {
+        this.alwaysCheckSuspect = value;
         return this;
     }
     public boolean useInputTelemetry() { return useInputTelemetry; }
@@ -668,6 +682,7 @@ public final class HaikyoConfig {
                 ModRulesConfig.fromModsSection(Collections.unmodifiableMap(modRules), modsMap),
                 ModsV2Config.fromModsSection(modsMap)
         );
-        return parsed.withBlockSuspect(JsonCodec.asBoolean(acMap, "block-suspect", false));
+        return parsed.withBlockSuspect(JsonCodec.asBoolean(acMap, "block-suspect", false))
+                .withAlwaysCheckSuspect(JsonCodec.asBoolean(acMap, "always-check-suspect", true));
     }
 }

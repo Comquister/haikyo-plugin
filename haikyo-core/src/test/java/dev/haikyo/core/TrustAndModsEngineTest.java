@@ -305,6 +305,65 @@ class TrustAndModsEngineTest {
     }
 
     @Test
+    void alwaysCheckSuspectOffLeavesSuspectToTheCommand(@TempDir Path tmp) throws Exception {
+        KeyPair kp = generateEd25519KeyPair();
+        String pubB64 = Base64.getEncoder().encodeToString(kp.getPublic().getEncoded());
+        MutableClock clock = new MutableClock(Instant.ofEpochSecond(1_800_000_000L));
+        RequiresHaikyoStore store = new RequiresHaikyoStore(tmp.resolve("requires-haikyo.json"));
+        TrustManager tm = new TrustManager(
+                testConfig("k1", pubB64, 0.0, "sec").withAlwaysCheckSuspect(false),
+                TrustManager.ServerRole.STANDALONE, "0.1.0", store,
+                (p, c, d) -> true, null, null, clock, () -> 0.99
+        );
+
+        // Vanilla player flagging an always check: anticheat acts alone, no requires-haikyo entry.
+        UUID vanilla = UUID.randomUUID();
+        tm.onPlayerJoin(vanilla, "Vanilla");
+        var vDec = tm.evaluateFlag(vanilla, "grim", "Timer");
+        assertFalse(vDec.cancelFlag());
+        assertFalse(store.isRequired(vanilla));
+
+        // Attested Haikyo player: always check stays uncancelled but trust and relaxation are kept.
+        UUID hk = UUID.randomUUID();
+        tm.onPlayerJoin(hk, "HaikyoPlayer");
+        var ch = tm.issueAttestChallenge(hk);
+        String tok = signToken(kp, "k1", "v2026.11.22", hk, Hex.decode(ch.nonceHex()),
+                "play.test.local:25565", clock.instant().getEpochSecond() - 1, clock.instant().getEpochSecond() + 120);
+        tm.handleClientMessage(hk, HaikyoChannels.ATTEST,
+                WireFrame.encodeUnfragmented(HaikyoChannels.PKT_ATTEST_RESPONSE, new ProtocolMessages.AttestResponse(tok, null).encodeJson()));
+        assertEquals(TrustLevel.ATTESTED, tm.getTrustLevel(hk));
+
+        var aDec = tm.evaluateFlag(hk, "grim", "Reach");
+        assertFalse(aDec.cancelFlag());
+        assertEquals(CheckPolicy.ALWAYS, aDec.policy());
+        assertEquals(TrustLevel.ATTESTED, tm.getTrustLevel(hk));
+        assertFalse(store.isRequired(hk));
+        assertTrue(tm.evaluateFlag(hk, "grim", "Simulation").cancelFlag());
+
+        // /haikyo suspect still marks and promotes.
+        tm.markSuspectAndMaybeRequire(hk, "HaikyoPlayer", "manual", "command:admin");
+        assertEquals(TrustLevel.SUSPECT, tm.getTrustLevel(hk));
+        assertTrue(store.isRequired(hk));
+
+        // The entry records who, where, when (server local time) and the client state, and survives a reload.
+        var details = store.get(hk).orElseThrow().details();
+        assertEquals("command", details.get("source"));
+        assertEquals("admin", details.get("actor"));
+        assertEquals("test-server", details.get("server_id"));
+        assertEquals("attested", details.get("trust_level"));
+        assertEquals(Boolean.TRUE, details.get("attested"));
+        assertTrue(details.containsKey("added_at_local"));
+        assertTrue(details.containsKey("timezone"));
+        RequiresHaikyoStore reloaded = new RequiresHaikyoStore(tmp.resolve("requires-haikyo.json"));
+        reloaded.load();
+        var r = reloaded.get(hk).orElseThrow();
+        assertEquals("manual", r.reason());
+        assertEquals("command:admin", r.addedBy());
+        assertEquals("admin", r.details().get("actor"));
+        assertEquals(details.get("added_at_local"), r.details().get("added_at_local"));
+    }
+
+    @Test
     void proxyLinkTransferAndModEndpointApi(@TempDir Path tmp) {
         MutableClock clock = new MutableClock(Instant.ofEpochSecond(1_800_000_000L));
         RequiresHaikyoStore store = new RequiresHaikyoStore(tmp.resolve("requires-haikyo.json"));

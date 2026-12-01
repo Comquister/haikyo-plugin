@@ -40,17 +40,54 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
         this.plugin = plugin;
     }
 
+    private static final List<String> SUBCOMMANDS = List.of("status", "pardon", "reload");
+
+    /**
+     * Velocity hides the command (tab list and brigadier tree) from sources without any Haikyo
+     * permission and treats it as unknown for them, so players never learn it exists.
+     */
+    @Override
+    public boolean hasPermission(Invocation invocation) {
+        return !allowedSubcommands(invocation.source()).isEmpty();
+    }
+
+    private static List<String> allowedSubcommands(CommandSource source) {
+        List<String> out = new ArrayList<>();
+        for (String sub : SUBCOMMANDS) {
+            if (source.hasPermission("haikyo.command." + sub)) {
+                out.add(sub);
+            }
+        }
+        return out;
+    }
+
+    /** Usage listing only the subcommands this source may run; silent if none. */
+    private void sendUsage(CommandSource source, String locale, String alias) {
+        List<String> allowed = allowedSubcommands(source);
+        if (allowed.isEmpty()) {
+            return;
+        }
+        send(source, locale, "command.proxy_usage", alias, String.join(" | ", allowed));
+    }
+
     @Override
     public void execute(Invocation invocation) {
         CommandSource source = invocation.source();
         String[] args = invocation.arguments();
         String locale = resolveLocale(source);
+        String alias = invocation.alias() == null ? "haikyoproxy" : invocation.alias();
 
         if (args.length == 0) {
-            send(source, locale, "command.usage");
+            sendUsage(source, locale, alias);
             return;
         }
-        switch (args[0].toLowerCase(Locale.ROOT)) {
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        if (SUBCOMMANDS.contains(sub) && !source.hasPermission("haikyo.command." + sub)) {
+            // Do not reveal which subcommands exist to sources lacking the permission.
+            sendUsage(source, locale, alias);
+            return;
+        }
+        switch (sub) {
             case "status" -> {
                 if (!source.hasPermission("haikyo.command.status")) {
                     send(source, locale, "command.no_permission");
@@ -109,7 +146,7 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
                         tm.config().requireHaikyo(),
                         tm.config().modRules().size());
             }
-            default -> send(source, locale, "command.usage");
+            default -> sendUsage(source, locale, alias);
         }
     }
 
@@ -120,8 +157,8 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
         if (args.length <= 1) {
             String prefix = args.length == 0 ? "" : args[0].toLowerCase(Locale.ROOT);
             List<String> out = new ArrayList<>();
-            for (String sub : List.of("status", "pardon", "reload")) {
-                if (sub.startsWith(prefix) && source.hasPermission("haikyo.command." + sub)) {
+            for (String sub : allowedSubcommands(source)) {
+                if (sub.startsWith(prefix)) {
                     out.add(sub);
                 }
             }

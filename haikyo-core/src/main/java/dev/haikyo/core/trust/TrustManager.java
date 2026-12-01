@@ -49,6 +49,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
@@ -277,7 +278,8 @@ public final class TrustManager implements HaikyoApi {
                     sync.playerName(),
                     sync.reason(),
                     "backend_sync",
-                    clock.instant()
+                    clock.instant(),
+                    requireDetails(sync.playerUuid(), "backend_sync", "", null)
             );
             markSuspect(sync.playerUuid(), "backend:" + sync.reason());
         } else {
@@ -1212,6 +1214,16 @@ public final class TrustManager implements HaikyoApi {
 
         if (policy == CheckPolicy.ALWAYS) {
             // Core/cheap checks are NEVER relaxed; flagging an ALWAYS check demotes ATTESTED -> SUSPECT
+            // unless anticheat.always-check-suspect is off (the anticheat then just acts on its own).
+            if (!cfg.alwaysCheckSuspect()) {
+                return new FlagDecision(false, CheckPolicy.ALWAYS, "always_check", false);
+            }
+            Map<String, Object> flagInfo = new LinkedHashMap<>();
+            flagInfo.put("anticheat", anticheatId);
+            flagInfo.put("check", checkName);
+            Map<String, Object> details = cfg.promoteSuspectToRequire()
+                    ? requireDetails(playerId, "anticheat", anticheatId, flagInfo)
+                    : null;
             if (s.trustLevel == TrustLevel.ATTESTED) {
                 transitionToSuspect(s, "", "always_check_flag:" + checkName, "Flagged always check: " + checkName);
             }
@@ -1222,7 +1234,8 @@ public final class TrustManager implements HaikyoApi {
                         s.playerName,
                         promoReason,
                         "anticheat:" + anticheatId,
-                        clock.instant()
+                        clock.instant(),
+                        details
                 );
                 publishRequireSyncIfEnabled(true, playerId, s.playerName, promoReason);
             }
@@ -1256,9 +1269,13 @@ public final class TrustManager implements HaikyoApi {
      * and propagates to the Velocity proxy over {@code haikyo:link} ({@code 0x03}) when enabled.
      */
     public boolean markSuspectAndMaybeRequire(UUID playerId, String playerName, String reason, String addedBy) {
+        String[] by = splitAddedBy(addedBy);
+        Map<String, Object> details = config.promoteSuspectToRequire()
+                ? requireDetails(playerId, by[0], by[1], null)
+                : null;
         boolean existed = markSuspect(playerId, reason);
         if (config.promoteSuspectToRequire()) {
-            requiresStore.requirePlayer(playerId, playerName, reason, addedBy, clock.instant());
+            requiresStore.requirePlayer(playerId, playerName, reason, addedBy, clock.instant(), details);
             publishRequireSyncIfEnabled(true, playerId, playerName, reason);
         }
         return existed;
@@ -1290,6 +1307,56 @@ public final class TrustManager implements HaikyoApi {
         return sig.startsWith("unapproved_pack:")
                 || sig.startsWith("xray_transparent_block:")
                 || sig.startsWith("asset_modified:");
+    }
+
+    /**
+     * Context saved with a {@code requires-haikyo.json} entry: where it came from, who did it, on
+     * which server, the server's local time and what was known about the player's client then.
+     */
+    Map<String, Object> requireDetails(UUID playerId, String source, String actor, Map<String, Object> extra) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("source", source);
+        if (!Java8Compat.isBlank(actor)) {
+            d.put("actor", actor);
+        }
+        HaikyoConfig cfg = this.config;
+        d.put("server_id", cfg.serverId());
+        d.put("server_role", effectiveRole.wireName());
+        ZoneId zone = ZoneId.systemDefault();
+        d.put("added_at_local", RequiresHaikyoStore.LOCAL_TIME.format(clock.instant().atZone(zone)));
+        d.put("timezone", zone.getId());
+        if (extra != null) {
+            d.putAll(extra);
+        }
+        MutableSession s = playerId == null ? null : sessions.get(playerId);
+        if (s != null) {
+            synchronized (s) {
+                d.put("trust_level", s.trustLevel.wireName());
+                d.put("haikyo_client", s.haikyoClient);
+                d.put("attested", s.attestedAt != null);
+                if (!Java8Compat.isBlank(s.clientVersion)) {
+                    d.put("client_version", s.clientVersion);
+                }
+                if (!Java8Compat.isBlank(s.clientChannel)) {
+                    d.put("client_channel", s.clientChannel);
+                }
+                if (!s.signals.isEmpty()) {
+                    d.put("signals", new ArrayList<>(s.signals));
+                }
+                d.put("online_since_local", RequiresHaikyoStore.LOCAL_TIME.format(s.connectedAt.atZone(zone)));
+            }
+        }
+        return d;
+    }
+
+    /** {@code "command:Steve"} -> {@code ("command", "Steve")}; anything else -> {@code (addedBy, "")}. */
+    private static String[] splitAddedBy(String addedBy) {
+        String a = addedBy == null ? "system" : addedBy;
+        int colon = a.indexOf(':');
+        if (colon > 0) {
+            return new String[]{a.substring(0, colon), a.substring(colon + 1)};
+        }
+        return new String[]{a, ""};
     }
 
     private void transitionToSuspect(MutableSession s, String modId, String signalCode, String detail) {
@@ -1327,7 +1394,10 @@ public final class TrustManager implements HaikyoApi {
     private void blockSuspect(MutableSession s, String signalCode) {
         if (!requiresStore.isRequired(s.playerId)) {
             String reason = "blocked_suspect:" + signalCode;
-            requiresStore.requirePlayer(s.playerId, s.playerName, reason, "block-suspect", clock.instant());
+            Map<String, Object> extra = new LinkedHashMap<>();
+            extra.put("signal", signalCode);
+            requiresStore.requirePlayer(s.playerId, s.playerName, reason, "block-suspect", clock.instant(),
+                    requireDetails(s.playerId, "block-suspect", "", extra));
             publishRequireSyncIfEnabled(true, s.playerId, s.playerName, reason);
         }
         playerKicker.kick(s.playerId, "kick.suspect_blocked", signalCode);
