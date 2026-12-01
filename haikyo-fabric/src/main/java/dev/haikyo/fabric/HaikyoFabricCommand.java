@@ -80,6 +80,10 @@ public final class HaikyoFabricCommand {
                 .then(Commands.literal("pardon").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .then(Commands.argument("target", StringArgumentType.word())
                                 .executes(ctx -> pardon(ctx.getSource(), StringArgumentType.getString(ctx, "target"), mod))))
+                .then(Commands.literal("flagged").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
+                        .executes(ctx -> flagged(ctx.getSource(), null, mod))
+                        .then(Commands.argument("target", StringArgumentType.word())
+                                .executes(ctx -> flagged(ctx.getSource(), StringArgumentType.getString(ctx, "target"), mod))))
                 .then(Commands.literal("suspect").requires(src -> src.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER))
                         .then(Commands.argument("player", EntityArgument.player())
                                 .executes(ctx -> suspect(ctx.getSource(), EntityArgument.getPlayer(ctx, "player"), "manual_command", mod))
@@ -258,6 +262,17 @@ public final class HaikyoFabricCommand {
         }
         send(source, mod, locale, "command.pardon.not_found", target);
         return 0;
+    }
+
+    private static int flagged(CommandSourceStack source, String target, HaikyoFabricMod mod) {
+        String locale = resolveLocale(source, mod);
+        Localization i18n = mod.localization();
+        String prefix = i18n.getForLocale(locale, "prefix");
+        for (String line : dev.haikyo.core.store.FlaggedListView.lines(
+                i18n, locale, mod.getTrustManager().requiresStore(), target)) {
+            source.sendSuccess(() -> Component.literal(prefix + line), false);
+        }
+        return 1;
     }
 
     private static int suspect(CommandSourceStack source, ServerPlayer target, String reason, HaikyoFabricMod mod) {

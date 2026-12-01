@@ -361,6 +361,16 @@ class TrustAndModsEngineTest {
         assertEquals("command:admin", r.addedBy());
         assertEquals("admin", r.details().get("actor"));
         assertEquals(details.get("added_at_local"), r.details().get("added_at_local"));
+
+        // /haikyo flagged: list row and detail view.
+        dev.haikyo.core.i18n.Localization i18n = dev.haikyo.core.i18n.Localization.loadDefault("en_us");
+        List<String> list = dev.haikyo.core.store.FlaggedListView.lines(i18n, "en_us", store, null);
+        assertTrue(list.get(0).contains("1 player"), list.toString());
+        assertTrue(list.get(1).contains("HaikyoPlayer") && list.get(1).contains("command by admin")
+                && list.get(1).contains("manual"), list.toString());
+        List<String> one = dev.haikyo.core.store.FlaggedListView.lines(i18n, "en_us", store, "haikyoplayer");
+        assertTrue(one.contains("  server_id: test-server"), one.toString());
+        assertTrue(one.contains("  actor: admin"), one.toString());
     }
 
     @Test
@@ -397,6 +407,12 @@ class TrustAndModsEngineTest {
         assertTrue(linkRes.valid());
         assertEquals(TrustLevel.ATTESTED, backend.getTrustLevel(player));
         assertTrue(backend.isHaikyoClient(player));
+
+        // The proxy keeps haikyo:attest, so the backend never gets reports: no missing-report demotion.
+        clock.now = clock.now.plusSeconds(600);
+        assertTrue(backend.checkReportTimeouts().isEmpty());
+        assertEquals(TrustLevel.ATTESTED, backend.getTrustLevel(player));
+        clock.now = clock.now.minusSeconds(600);
 
         // Mod endpoint API roundtrip (waypoints)
         AtomicReference<String> receivedPayload = new AtomicReference<>();

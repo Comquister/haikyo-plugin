@@ -28,6 +28,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 /**
@@ -39,18 +40,24 @@ import java.util.logging.Logger;
  * Java 8 / 1.8 servers without GrimAC installed.</p>
  */
 public final class GrimAdapter {
+
+    public interface Handle extends AutoCloseable {
+        @Override
+        void close();
+    }
+
     private GrimAdapter() {
     }
 
-    public static boolean tryRegister(Plugin plugin, TrustManager trustManager, Logger logger) {
+    public static Handle tryRegister(Plugin plugin, TrustManager trustManager, Logger logger) {
         if (!Bukkit.getPluginManager().isPluginEnabled("GrimAC")) {
-            return false;
+            return null;
         }
         try {
             return Registrar.register(plugin, trustManager, logger);
         } catch (Throwable t) {
             logger.warning("GrimAC detected, but GrimAPI hook failed: " + t.getMessage());
-            return false;
+            return null;
         }
     }
 
@@ -58,11 +65,11 @@ public final class GrimAdapter {
         return trustManager.evaluateFlag(playerId, "grim", checkName).cancelFlag();
     }
 
-    private static final class Registrar {
-        static boolean register(Plugin plugin, TrustManager trustManager, Logger logger) {
+    static final class Registrar {
+        static Handle register(Plugin plugin, TrustManager trustManager, Logger logger) {
             GrimAbstractAPI grimApi = GrimAPIProvider.get();
             if (grimApi == null) {
-                return false;
+                return null;
             }
             GrimPlugin grimPlugin = new BasicGrimPlugin(
                     logger,
@@ -71,13 +78,39 @@ public final class GrimAdapter {
                     PlatformCompat.getPluginDescription(plugin),
                     PlatformCompat.getPluginAuthors(plugin)
             );
-            grimApi.getEventBus().get(FlagEvent.class).onFlagSupplier(grimPlugin, (user, check, verboseSupplier, cancelled) -> {
-                if (cancelled) {
-                    return true;
+            FlagEvent.Channel channel = grimApi.getEventBus().get(FlagEvent.class);
+            return registerOnChannel(grimApi, channel, grimPlugin, trustManager);
+        }
+
+        static Handle registerOnChannel(
+                GrimAbstractAPI grimApi,
+                FlagEvent.Channel channel,
+                GrimPlugin grimPlugin,
+                TrustManager trustManager
+        ) {
+            AtomicBoolean active = new AtomicBoolean(true);
+            FlagEvent.SupplierHandler handler = (user, check, verboseSupplier, cancelled) -> {
+                if (cancelled || !active.get()) {
+                    return cancelled;
                 }
                 return shouldCancelFlag(trustManager, user.getUniqueId(), check.getCheckName());
-            });
-            return true;
+            };
+            channel.onFlagSupplier(grimPlugin, handler);
+            return () -> {
+                if (!active.compareAndSet(true, false)) {
+                    return;
+                }
+                try {
+                    channel.unsubscribe(handler);
+                } catch (Throwable ignored) {
+                }
+                if (grimApi != null) {
+                    try {
+                        grimApi.getEventBus().unregisterAllListeners(grimPlugin);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
         }
     }
 }

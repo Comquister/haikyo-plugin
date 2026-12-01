@@ -23,6 +23,7 @@ import com.velocitypowered.api.proxy.Player;
 import dev.haikyo.api.PlayerSession;
 import dev.haikyo.api.TrustLevel;
 import dev.haikyo.core.i18n.Localization;
+import dev.haikyo.core.store.FlaggedListView;
 import dev.haikyo.core.store.RequiresHaikyoStore;
 import dev.haikyo.core.trust.TrustManager;
 import net.kyori.adventure.text.Component;
@@ -40,7 +41,12 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
         this.plugin = plugin;
     }
 
-    private static final List<String> SUBCOMMANDS = List.of("status", "pardon", "reload");
+    private static final List<String> SUBCOMMANDS = List.of("status", "pardon", "flagged", "reload");
+
+    /** {@code flagged} reads the same list {@code pardon} edits, so it shares its permission. */
+    private static String permissionOf(String sub) {
+        return "haikyo.command." + ("flagged".equals(sub) ? "pardon" : sub);
+    }
 
     /**
      * Velocity hides the command (tab list and brigadier tree) from sources without any Haikyo
@@ -54,7 +60,7 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
     private static List<String> allowedSubcommands(CommandSource source) {
         List<String> out = new ArrayList<>();
         for (String sub : SUBCOMMANDS) {
-            if (source.hasPermission("haikyo.command." + sub)) {
+            if (source.hasPermission(permissionOf(sub))) {
                 out.add(sub);
             }
         }
@@ -82,7 +88,7 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
             return;
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
-        if (SUBCOMMANDS.contains(sub) && !source.hasPermission("haikyo.command." + sub)) {
+        if (SUBCOMMANDS.contains(sub) && !source.hasPermission(permissionOf(sub))) {
             // Do not reveal which subcommands exist to sources lacking the permission.
             sendUsage(source, locale, alias);
             return;
@@ -134,6 +140,14 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
                     send(source, locale, "command.pardon.not_found", args[1]);
                 }
             }
+            case "flagged" -> {
+                Localization i18n = plugin.localization();
+                String prefix = i18n.getForLocale(locale, "prefix");
+                for (String line : FlaggedListView.lines(i18n, locale, plugin.trustManager().requiresStore(),
+                        args.length >= 2 ? args[1] : null)) {
+                    source.sendMessage(Component.text(prefix + line));
+                }
+            }
             case "reload" -> {
                 if (!source.hasPermission("haikyo.command.reload")) {
                     send(source, locale, "command.no_permission");
@@ -160,6 +174,19 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
             for (String sub : allowedSubcommands(source)) {
                 if (sub.startsWith(prefix)) {
                     out.add(sub);
+                }
+            }
+            return out;
+        }
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        if (args.length == 2 && ("pardon".equals(sub) || "flagged".equals(sub))
+                && source.hasPermission("haikyo.command.pardon")) {
+            String prefix = args[1].toLowerCase(Locale.ROOT);
+            List<String> out = new ArrayList<>();
+            for (RequiresHaikyoStore.Entry e : plugin.trustManager().requiresStore().all()) {
+                String label = e.playerName().isEmpty() ? e.playerId().toString() : e.playerName();
+                if (label.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                    out.add(label);
                 }
             }
             return out;

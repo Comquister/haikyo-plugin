@@ -91,6 +91,8 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
     private ScreenshotDeliveryService screenshotService;
     private HaikyoPermissionManager permissionManager;
     private LuckPermsHook.Handle luckPermsHandle;
+    private GrimAdapter.Handle grimHandle;
+    private SvcAdapter.Handle svcHandle;
     private PlatformScheduler.CancellableTask reportSweepTask;
     private PaperModPlatform modPlatform;
     private PaperLodWorlds lodWorlds;
@@ -190,7 +192,8 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         this.screenshotService.reconfigure(cfg.admin().screenshotDelivery());
 
         // Anticheat & Simple Voice Chat soft-depend adapters
-        if (GrimAdapter.tryRegister(this, trustManager, getLogger())) {
+        this.grimHandle = GrimAdapter.tryRegister(this, trustManager, getLogger());
+        if (this.grimHandle != null) {
             getLogger().info(localization.get("log.anticheat_hooked", "GrimAC"));
         } else {
             getLogger().info(localization.get("log.anticheat_unavailable", "GrimAC"));
@@ -200,7 +203,8 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         } else {
             getLogger().info(localization.get("log.anticheat_unavailable", "Vulcan"));
         }
-        if (SvcAdapter.tryRegister(trustManager, getLogger())) {
+        this.svcHandle = SvcAdapter.tryRegister(trustManager, getLogger());
+        if (this.svcHandle != null) {
             getLogger().info(localization.get("log.voice_hooked"));
         } else {
             getLogger().info(localization.get("log.voice_unavailable"));
@@ -320,6 +324,14 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
 
     @Override
     public void onDisable() {
+        if (grimHandle != null) {
+            grimHandle.close();
+            grimHandle = null;
+        }
+        if (svcHandle != null) {
+            svcHandle.close();
+            svcHandle = null;
+        }
         if (modsV2Listener != null) {
             modsV2Listener.unregister();
             modsV2Listener = null;

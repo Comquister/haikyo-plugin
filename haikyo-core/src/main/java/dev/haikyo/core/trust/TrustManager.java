@@ -1153,6 +1153,11 @@ public final class TrustManager implements HaikyoApi {
         for (MutableSession s : sessions.values()) {
             boolean overdue = false;
             synchronized (s) {
+                // A session handed over by the proxy never sends reports here: the proxy keeps
+                // haikyo:attest, judges the reports itself and pushes SUSPECT over haikyo:link.
+                if (s.proxySessionTrusted) {
+                    continue;
+                }
                 if (s.trustLevel == TrustLevel.ATTESTED && s.attestedAt != null) {
                     Instant reference = s.lastReportAt != null ? s.lastReportAt : s.attestedAt;
                     if (Duration.between(reference, now).compareTo(maxGap) > 0) {

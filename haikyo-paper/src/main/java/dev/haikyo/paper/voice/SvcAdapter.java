@@ -31,6 +31,7 @@ import dev.haikyo.core.trust.TrustManager;
 import org.bukkit.Bukkit;
 
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 /**
@@ -41,46 +42,54 @@ import java.util.logging.Logger;
 public final class SvcAdapter {
     public static final String PLUGIN_ID = "haikyo";
 
+    public interface Handle extends AutoCloseable {
+        @Override
+        void close();
+    }
+
     private SvcAdapter() {
     }
 
-    public static boolean tryRegister(TrustManager trustManager, Logger logger) {
+    public static Handle tryRegister(TrustManager trustManager, Logger logger) {
         HaikyoConfig.VoiceConfig vcfg = trustManager.config().voice();
         if ("off".equalsIgnoreCase(vcfg.mode())) {
             trustManager.voiceModeration().setSvcDetected(false);
-            return false;
+            return null;
         }
         if (!Bukkit.getPluginManager().isPluginEnabled("voicechat")) {
             trustManager.voiceModeration().setSvcDetected(false);
-            return false;
+            return null;
         }
         try {
             return Registrar.register(trustManager);
         } catch (Throwable t) {
             trustManager.voiceModeration().setSvcDetected(false);
             logger.fine("Simple Voice Chat API unavailable: " + t.getMessage());
-            return false;
+            return null;
         }
     }
 
     private static final class Registrar {
-        static boolean register(TrustManager trustManager) {
+        static Handle register(TrustManager trustManager) {
             BukkitVoicechatService service = Bukkit.getServicesManager().load(BukkitVoicechatService.class);
             if (service == null) {
                 trustManager.voiceModeration().setSvcDetected(false);
-                return false;
+                return null;
             }
-            service.registerPlugin(new PluginImpl(trustManager));
+            AtomicBoolean active = new AtomicBoolean(true);
+            service.registerPlugin(new PluginImpl(trustManager, active));
             trustManager.voiceModeration().setSvcDetected(true);
-            return true;
+            return () -> active.set(false);
         }
     }
 
     private static final class PluginImpl implements VoicechatPlugin {
         private final TrustManager trustManager;
+        private final AtomicBoolean active;
 
-        PluginImpl(TrustManager trustManager) {
+        PluginImpl(TrustManager trustManager, AtomicBoolean active) {
             this.trustManager = trustManager;
+            this.active = active;
         }
 
         @Override
@@ -102,6 +111,9 @@ public final class SvcAdapter {
         }
 
         private void onVoiceDistance(VoiceDistanceEvent event) {
+            if (!active.get()) {
+                return;
+            }
             HaikyoConfig.VoiceConfig vcfg = trustManager.config().voice();
             if ("off".equals(trustManager.voiceModeration().effectiveMode(vcfg))) {
                 return;
@@ -115,6 +127,9 @@ public final class SvcAdapter {
         }
 
         private void onMicrophonePacket(MicrophonePacketEvent event) {
+            if (!active.get()) {
+                return;
+            }
             VoicechatConnection sender = event.getSenderConnection();
             if (sender == null || sender.getPlayer() == null) {
                 return;
@@ -126,6 +141,9 @@ public final class SvcAdapter {
         }
 
         private void onJoinGroup(JoinGroupEvent event) {
+            if (!active.get()) {
+                return;
+            }
             HaikyoConfig.VoiceConfig vcfg = trustManager.config().voice();
             if (Boolean.FALSE.equals(vcfg.allowGroups())) {
                 event.cancel();
@@ -133,6 +151,9 @@ public final class SvcAdapter {
         }
 
         private void onPlayerConnected(PlayerConnectedEvent event) {
+            if (!active.get()) {
+                return;
+            }
             VoicechatConnection conn = event.getConnection();
             if (conn == null || conn.getPlayer() == null) {
                 return;

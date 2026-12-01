@@ -22,6 +22,7 @@ import dev.haikyo.api.TrustLevel;
 import dev.haikyo.core.admin.ScreenshotDeliveryService;
 import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.protocol.ProtocolMessages;
+import dev.haikyo.core.store.FlaggedListView;
 import dev.haikyo.core.store.RequiresHaikyoStore;
 import dev.haikyo.core.trust.TrustManager;
 import dev.haikyo.core.util.Java8Compat;
@@ -87,6 +88,9 @@ public final class HaikyoCommand implements CommandExecutor, TabCompleter {
                 break;
             case "suspect":
                 handleSuspect(sender, locale, args);
+                break;
+            case "flagged":
+                handleFlagged(sender, locale, args);
                 break;
             case "reload":
                 handleReload(sender, locale);
@@ -377,6 +381,20 @@ public final class HaikyoCommand implements CommandExecutor, TabCompleter {
         }
     }
 
+    /** {@code /haikyo flagged [player]}: the requires-haikyo.json list, or one entry's recorded details. */
+    private void handleFlagged(CommandSender sender, String locale, String[] args) {
+        if (!sender.hasPermission("haikyo.command.pardon")) {
+            send(sender, locale, "command.no_permission");
+            return;
+        }
+        Localization i18n = plugin.localization();
+        String prefix = i18n.getForLocale(locale, "prefix");
+        for (String line : FlaggedListView.lines(i18n, locale, plugin.trustManager().requiresStore(),
+                args.length >= 2 ? args[1] : null)) {
+            PlatformCompat.sendMessage(sender, prefix + line);
+        }
+    }
+
     private void handleSuspect(CommandSender sender, String locale, String[] args) {
         if (!sender.hasPermission("haikyo.command.suspect")) {
             send(sender, locale, "command.no_permission");
@@ -428,7 +446,10 @@ public final class HaikyoCommand implements CommandExecutor, TabCompleter {
             }
             if (sender.hasPermission("haikyo.admin.screenshot")) subs.add("screenshot");
             if (sender.hasPermission("haikyo.admin.voice")) subs.add("voice");
-            if (sender.hasPermission("haikyo.command.pardon")) subs.add("pardon");
+            if (sender.hasPermission("haikyo.command.pardon")) {
+                subs.add("pardon");
+                subs.add("flagged");
+            }
             if (sender.hasPermission("haikyo.command.suspect")) subs.add("suspect");
             if (sender.hasPermission("haikyo.command.reload")) subs.add("reload");
             modsV2.addSubcommands(sender, subs);
@@ -448,7 +469,7 @@ public final class HaikyoCommand implements CommandExecutor, TabCompleter {
                     || ("screenshot".equals(sub) && sender.hasPermission("haikyo.admin.screenshot"))) {
                 return filterPrefix(onlinePlayerNames(), args[1]);
             }
-            if ("pardon".equals(sub) && sender.hasPermission("haikyo.command.pardon")) {
+            if (("pardon".equals(sub) || "flagged".equals(sub)) && sender.hasPermission("haikyo.command.pardon")) {
                 List<String> entries = new ArrayList<String>();
                 for (RequiresHaikyoStore.Entry e : plugin.trustManager().requiresStore().all()) {
                     entries.add(e.playerName().isEmpty() ? e.playerId().toString() : e.playerName());
