@@ -419,6 +419,15 @@ public final class HaikyoFabricMod implements ModInitializer {
         Path cfgFile = dataDir.resolve("config.yml");
         if (Files.isRegularFile(cfgFile)) {
             try {
+                java.util.List<String> added = dev.haikyo.core.config.ConfigUpdater.updateFile(cfgFile);
+                if (!added.isEmpty()) {
+                    LOGGER.info("config.yml updated with new options (old file kept as config.yml.bak): {}",
+                            String.join(", ", added));
+                }
+            } catch (IOException | RuntimeException e) {
+                LOGGER.warn("Could not update config.yml with new options: {}", e.getMessage());
+            }
+            try {
                 return HaikyoConfig.loadFromFile(cfgFile);
             } catch (IOException e) {
                 LOGGER.warn("Failed to parse config.yml, using defaults: {}", e.getMessage());

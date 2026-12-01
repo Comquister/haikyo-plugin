@@ -2,6 +2,8 @@
 
 This file documents all configuration keys supported by `haikyo-paper` (Paper & Folia), `haikyo-velocity` (Velocity), and `haikyo-fabric` (Fabric).
 
+**Automatic updates.** On startup and on `/haikyo reload`, keys added in a newer plugin version are inserted into your existing `config.yml` with their comments, next to their siblings. Your values, comments and order are kept; sections you removed from the owner-data tables (`attestation.public-keys`, `mods.rules`, `mods.tiers`, `mods.worlds`, `anticheat.checks`) are not brought back. The previous file is saved as `config.yml.bak` and the console lists the keys that were added.
+
 ## General
 
 | Key | Type | Default | Description |
