@@ -64,17 +64,20 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Sync PumpkinMC Upstream
+        env:
+          # Pinned: Pumpkin replaced its v0.1 plugin API on 2026-12-10, and
+          # haikyo-pumpkin-wasm still targets v0.1.
+          PUMPKIN_REV: a49be4bee2113e4cf812de3117c61bc3e9d06d3f
         run: |
           PUMPKIN_DIR="${{ github.workspace }}/../work/pumpkin-repo"
-          mkdir -p "$(dirname "$PUMPKIN_DIR")"
-          if [ -d "$PUMPKIN_DIR/.git" ]; then
-            git -C "$PUMPKIN_DIR" fetch --depth 1 origin HEAD
-            git -C "$PUMPKIN_DIR" reset --hard FETCH_HEAD
-            git -C "$PUMPKIN_DIR" clean -fd
-          else
+          if [ ! -d "$PUMPKIN_DIR/.git" ]; then
             rm -rf "$PUMPKIN_DIR"
-            git clone --depth 1 https://github.com/Pumpkin-MC/Pumpkin.git "$PUMPKIN_DIR"
+            git init -q "$PUMPKIN_DIR"
+            git -C "$PUMPKIN_DIR" remote add origin https://github.com/Pumpkin-MC/Pumpkin.git
           fi
+          git -C "$PUMPKIN_DIR" fetch --depth 1 origin "$PUMPKIN_REV"
+          git -C "$PUMPKIN_DIR" reset --hard FETCH_HEAD
+          git -C "$PUMPKIN_DIR" clean -fd
 
       - name: Install Rust toolchain & wasm32-wasip2 target
         uses: dtolnay/rust-toolchain@stable
