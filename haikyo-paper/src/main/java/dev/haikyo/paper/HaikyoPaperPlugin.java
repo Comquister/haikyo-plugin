@@ -19,19 +19,17 @@ package dev.haikyo.paper;
 
 import dev.haikyo.api.HaikyoApi;
 import dev.haikyo.api.HaikyoApiProvider;
+import dev.haikyo.core.admin.AdminCommands;
 import dev.haikyo.core.admin.AuditLogger;
+import dev.haikyo.core.admin.LibraryReportWriter;
 import dev.haikyo.core.admin.ScreenshotDeliveryService;
+import dev.haikyo.core.config.ConfigUpdater;
 import dev.haikyo.core.config.HaikyoConfig;
-import dev.haikyo.core.crypto.HaikyoLinkCodec;
+import dev.haikyo.core.i18n.KickMessages;
 import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.protocol.HaikyoChannels;
-import dev.haikyo.core.protocol.WireFrame;
-import dev.haikyo.core.store.RequiresHaikyoStore;
-import dev.haikyo.core.trust.TrustManager;
-import dev.haikyo.core.util.Java8Compat;
-import dev.haikyo.paper.anticheat.GenericAnticheatAdapter;
-import dev.haikyo.paper.anticheat.GrimAdapter;
-import dev.haikyo.paper.anticheat.VulcanAdapter;
+import dev.haikyo.core.session.HaikyoSessions;
+import dev.haikyo.core.session.ServerRole;
 import dev.haikyo.paper.compat.PlatformCompat;
 import dev.haikyo.paper.compat.PlatformScheduler;
 import dev.haikyo.api.mods.HaikyoModsApi;
@@ -56,6 +54,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRegisterChannelEvent;
 import org.bukkit.event.server.ServerListPingEvent;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -72,7 +71,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Multi-version CraftBukkit / Spigot / Paper / Purpur / Folia entrypoint (Minecraft 1.8 - 26.3).
@@ -83,17 +82,19 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, PluginMessageListener {
 
     private final Set<String> registeredDynamicChannels = ConcurrentHashMap.newKeySet();
+    /** Players who joined and have not been sent {@code hello} yet. */
+    private final Set<UUID> awaitingHello = ConcurrentHashMap.newKeySet();
 
     private volatile Localization localization;
-    private TrustManager trustManager;
+    private HaikyoSessions sessions;
     private WaypointsMod waypointsMod;
     private AuditLogger auditLogger;
     private ScreenshotDeliveryService screenshotService;
+    private AdminCommands adminCommands;
     private HaikyoPermissionManager permissionManager;
     private LuckPermsHook.Handle luckPermsHandle;
-    private GrimAdapter.Handle grimHandle;
     private SvcAdapter.Handle svcHandle;
-    private PlatformScheduler.CancellableTask reportSweepTask;
+    private PlatformScheduler.CancellableTask housekeepingTask;
     private PaperModPlatform modPlatform;
     private PaperLodWorlds lodWorlds;
     private ModsV2Service modsV2;
@@ -105,39 +106,29 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         HaikyoConfig cfg = loadConfigFromDisk();
         this.localization = Localization.loadDefault(cfg.language(), getDataFolder().toPath().resolve("lang"));
 
-        TrustManager.ServerRole role = resolveEffectiveRole(cfg);
-        RequiresHaikyoStore store = new RequiresHaikyoStore(getDataFolder().toPath().resolve("requires-haikyo.json"));
-        try {
-            store.load();
-        } catch (IOException e) {
-            getLogger().warning("Failed to load requires-haikyo.json: " + e.getMessage());
-        }
-
-        this.trustManager = new TrustManager(
+        ServerRole role = resolveEffectiveRole(cfg);
+        this.sessions = new HaikyoSessions(
                 cfg,
                 role,
                 PlatformCompat.getPluginVersion(this),
-                store,
                 this::sendPluginPacket,
                 this::kickPlayerLocalized,
                 this::onModChannelLifecycle,
-                Clock.systemUTC(),
-                () -> ThreadLocalRandom.current().nextDouble()
+                Clock.systemUTC()
         );
-        this.trustManager.setBackendLinkSyncSender(this::sendBackendLinkSync);
 
         registerCoreChannels();
 
         // Expose HaikyoApi via both Bukkit ServicesManager and HaikyoApiProvider
-        Bukkit.getServicesManager().register(HaikyoApi.class, trustManager, this, ServicePriority.Normal);
-        HaikyoApiProvider.register(trustManager);
+        Bukkit.getServicesManager().register(HaikyoApi.class, sessions, this, ServicePriority.Normal);
+        HaikyoApiProvider.register(sessions);
 
         // Optional example server mod: waypoints (haikyo:mod/waypoints)
-        this.waypointsMod = new WaypointsMod(trustManager, cfg.waypointMarkers());
+        this.waypointsMod = new WaypointsMod(sessions, cfg.waypointMarkers());
         if (cfg.waypointsEnabled()) {
             waypointsMod.enable(cfg.waypointMarkers());
         }
-        trustManager.addHandshakeListener(playerId -> {
+        sessions.addHandshakeListener(playerId -> {
             if (waypointsMod != null && waypointsMod.isRegistered()) {
                 waypointsMod.sendSync(playerId);
             }
@@ -148,28 +139,19 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
                 luckPermsHandle.signalPlayerUpdate(playerId);
             }
         });
-        trustManager.addTrustChangeListener(ev -> {
-            if (permissionManager != null) {
-                permissionManager.syncPlayer(ev.playerId());
-            }
-            if (luckPermsHandle != null) {
-                luckPermsHandle.signalPlayerUpdate(ev.playerId());
-            }
-        });
 
         // Mods v2: per-player effective rules + jei/map/replay/lod endpoints
         enableModsV2(cfg);
 
         // Built-in extra permissions (Folia-safe & 1.8-compatible) & optional LuckPerms contexts
-        this.permissionManager = new HaikyoPermissionManager(this, trustManager);
-        this.luckPermsHandle = LuckPermsHook.tryRegister(trustManager, getLogger(), this);
+        this.permissionManager = new HaikyoPermissionManager(this, sessions);
+        this.luckPermsHandle = LuckPermsHook.tryRegister(sessions, getLogger(), this);
         if (this.luckPermsHandle != null) {
-            getLogger().info("Hooked into LuckPerms context calculator (haikyo-client, haikyo-attested, haikyo-trust, haikyo-channel).");
+            getLogger().info("Hooked into LuckPerms context calculator (haikyo-client, haikyo-channel).");
         }
 
         // Register listeners & commands
         Bukkit.getPluginManager().registerEvents(this, this);
-        Bukkit.getPluginManager().registerEvents(new GenericAnticheatAdapter(trustManager), this);
 
         HaikyoCommand cmd = new HaikyoCommand(this);
         PluginCommand haikyoCmd = getCommand("haikyo");
@@ -178,7 +160,7 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
             haikyoCmd.setTabCompleter(cmd);
         }
 
-        // Phase 7: audit.log & temporary screenshot delivery service
+        // audit.log, screenshot delivery and the query commands
         this.auditLogger = new AuditLogger(
                 getDataFolder().toPath().resolve("audit.log"),
                 cfg.admin().auditRetentionDays(),
@@ -190,41 +172,39 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
                 Clock.systemUTC()
         );
         this.screenshotService.reconfigure(cfg.admin().screenshotDelivery());
+        LibraryReportWriter libraryReports = new LibraryReportWriter(
+                getDataFolder().toPath().resolve("libraries"), Clock.systemUTC());
+        sessions.queries().setAuditLogger(auditLogger);
+        this.adminCommands = new AdminCommands(sessions, screenshotService, libraryReports,
+                task -> PlatformScheduler.runAsync(this, task));
 
-        // Anticheat & Simple Voice Chat soft-depend adapters
-        this.grimHandle = GrimAdapter.tryRegister(this, trustManager, getLogger());
-        if (this.grimHandle != null) {
-            getLogger().info(localization.get("log.anticheat_hooked", "GrimAC"));
-        } else {
-            getLogger().info(localization.get("log.anticheat_unavailable", "GrimAC"));
-        }
-        if (VulcanAdapter.tryRegister(this, trustManager, getLogger())) {
-            getLogger().info(localization.get("log.anticheat_hooked", "Vulcan"));
-        } else {
-            getLogger().info(localization.get("log.anticheat_unavailable", "Vulcan"));
-        }
-        this.svcHandle = SvcAdapter.tryRegister(trustManager, getLogger());
+        // Simple Voice Chat soft-depend adapter
+        this.svcHandle = SvcAdapter.tryRegister(sessions, getLogger());
         if (this.svcHandle != null) {
             getLogger().info(localization.get("log.voice_hooked"));
         } else {
             getLogger().info(localization.get("log.voice_unavailable"));
         }
 
-        // Periodic async sweep for missing integrity reports, expired screenshots, and audit log retention
-        this.reportSweepTask = PlatformScheduler.runAsyncAtFixedRate(
+        // Every second: end unanswered queries. Every ten: expired screenshots, library lists and audit lines.
+        final AtomicInteger seconds = new AtomicInteger();
+        this.housekeepingTask = PlatformScheduler.runAsyncAtFixedRate(
                 this,
                 () -> {
-                    trustManager.checkReportTimeouts();
-                    screenshotService.purgeExpired();
-                    auditLogger.pruneExpired();
+                    sessions.queries().expire();
+                    if (seconds.incrementAndGet() % 10 == 0) {
+                        screenshotService.purgeExpired();
+                        auditLogger.pruneExpired();
+                        libraryReports.pruneExpired(sessions.config().admin().auditRetentionDays());
+                    }
                 },
-                10L,
-                10L
+                1L,
+                1L
         );
 
         // Initialize any already-online players (e.g. hot-reload)
         for (Player player : Bukkit.getOnlinePlayers()) {
-            trustManager.onPlayerJoin(player.getUniqueId(), player.getName());
+            sessions.onPlayerJoin(player.getUniqueId(), player.getName());
             scheduleHandshake(player);
         }
 
@@ -232,21 +212,21 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
                 + ", scheduler=" + PlatformScheduler.backendName()
                 + ", role=" + role.wireName()
                 + ", require-haikyo=" + cfg.requireHaikyo()
-                + ", mod-rules=" + cfg.modRules().size() + ")");
+                + ", mod-rules=" + cfg.modRulesConfig().base().size() + ")");
     }
 
     private void enableModsV2(HaikyoConfig cfg) {
         declareTierPermissions(cfg);
-        this.modPlatform = new PaperModPlatform(trustManager, () -> localization, getLogger());
-        this.lodWorlds = new PaperLodWorlds(this, () -> trustManager.config().serverId());
-        trustManager.setEffectiveRulesResolver(playerId -> {
+        this.modPlatform = new PaperModPlatform(sessions, () -> localization, getLogger());
+        this.lodWorlds = new PaperLodWorlds(this, () -> sessions.config().serverId());
+        sessions.setEffectiveRulesResolver(playerId -> {
             final Player p = Bukkit.getPlayer(playerId);
             if (p == null) {
-                return EffectiveRuleResolver.resolve(trustManager.config().modRulesConfig(), EffectiveRuleResolver.NONE);
+                return EffectiveRuleResolver.resolve(sessions.config().modRulesConfig(), EffectiveRuleResolver.NONE);
             }
             final String cachedName = modPlatform.worldNameOf(playerId);
             final String cachedKey = modPlatform.worldKeyOf(playerId);
-            return EffectiveRuleResolver.resolve(trustManager.config().modRulesConfig(), new EffectiveRuleResolver.PlayerContext() {
+            return EffectiveRuleResolver.resolve(sessions.config().modRulesConfig(), new EffectiveRuleResolver.PlayerContext() {
                 @Override
                 public String world() {
                     return cachedName != null ? cachedName : p.getWorld().getName();
@@ -270,7 +250,7 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
             org.bukkit.World w = name == null ? null : Bukkit.getWorld(name);
             return w == null ? null : lodWorlds.apply(w.getUID());
         };
-        this.modsV2 = new ModsV2Service(trustManager, modPlatform, getDataFolder().toPath(),
+        this.modsV2 = new ModsV2Service(sessions, modPlatform, getDataFolder().toPath(),
                 actions, actions, actions, playerWorlds);
         modsV2.enable();
         this.modsV2Listener = new ModsV2Listener(this, modsV2, modPlatform, lodWorlds);
@@ -324,10 +304,6 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
 
     @Override
     public void onDisable() {
-        if (grimHandle != null) {
-            grimHandle.close();
-            grimHandle = null;
-        }
         if (svcHandle != null) {
             svcHandle.close();
             svcHandle = null;
@@ -341,9 +317,9 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
             Bukkit.getServicesManager().unregister(HaikyoModsApi.class, modsV2);
             modsV2.disable();
         }
-        if (reportSweepTask != null) {
-            reportSweepTask.cancel();
-            reportSweepTask = null;
+        if (housekeepingTask != null) {
+            housekeepingTask.cancel();
+            housekeepingTask = null;
         }
         if (luckPermsHandle != null) {
             luckPermsHandle.close();
@@ -358,15 +334,16 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         if (waypointsMod != null) {
             waypointsMod.disable();
         }
-        if (trustManager != null) {
-            HaikyoApiProvider.unregister(trustManager);
-            Bukkit.getServicesManager().unregister(HaikyoApi.class, trustManager);
+        if (sessions != null) {
+            sessions.queries().close();
+            HaikyoApiProvider.unregister(sessions);
+            Bukkit.getServicesManager().unregister(HaikyoApi.class, sessions);
         }
         unregisterAllChannels();
     }
 
-    public TrustManager trustManager() {
-        return trustManager;
+    public HaikyoSessions sessions() {
+        return sessions;
     }
 
     public Localization localization() {
@@ -381,16 +358,16 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         return auditLogger;
     }
 
-    public ScreenshotDeliveryService screenshotService() {
-        return screenshotService;
+    public AdminCommands adminCommands() {
+        return adminCommands;
     }
 
     public void reloadPluginConfig() {
         ensureDefaultConfigOnDisk();
         HaikyoConfig cfg = loadConfigFromDisk();
         this.localization = Localization.loadDefault(cfg.language(), getDataFolder().toPath().resolve("lang"));
-        TrustManager.ServerRole role = resolveEffectiveRole(cfg);
-        trustManager.reloadConfig(cfg, role);
+        ServerRole role = resolveEffectiveRole(cfg);
+        sessions.reloadConfig(cfg, role);
         auditLogger.setRetentionDays(cfg.admin().auditRetentionDays());
         screenshotService.reconfigure(cfg.admin().screenshotDelivery());
         if (cfg.waypointsEnabled()) {
@@ -406,11 +383,11 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
             modsV2.reload();
         }
         for (Player p : Bukkit.getOnlinePlayers()) {
-            if (trustManager.isHaikyoClient(p.getUniqueId())) {
+            if (sessions.isHaikyoClient(p.getUniqueId())) {
                 final Player target = p;
                 PlatformScheduler.runForPlayer(this, target, () -> {
-                    trustManager.sendModRules(target.getUniqueId());
-                    trustManager.sendVoiceConfig(target.getUniqueId());
+                    sessions.sendModRules(target.getUniqueId());
+                    sessions.sendVoiceConfig(target.getUniqueId());
                     if (waypointsMod.isRegistered()) {
                         waypointsMod.sendSync(target.getUniqueId());
                     }
@@ -425,21 +402,25 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onServerListPing(ServerListPingEvent event) {
-        if (trustManager != null) {
-            PlatformCompat.appendPingInsertion(event, trustManager.encodePingInsertion());
+        if (sessions != null) {
+            PlatformCompat.appendPingInsertion(event, sessions.encodePingInsertion());
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
-        trustManager.onPlayerJoin(player.getUniqueId(), player.getName());
-        Optional<String> blocked = trustManager.checkJoinBlocked(player.getUniqueId());
-        if (blocked.isPresent()) {
-            kickPlayerLocalized(player.getUniqueId(), "kick.suspect_blocked", blocked.get());
-            return;
-        }
+        sessions.onPlayerJoin(player.getUniqueId(), player.getName());
+        awaitingHello.add(player.getUniqueId());
         scheduleHandshake(player);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChannelRegistered(PlayerRegisterChannelEvent event) {
+        if (HaikyoChannels.CONTROL.equals(event.getChannel())) {
+            Player player = event.getPlayer();
+            PlatformScheduler.runForPlayer(this, player, () -> greet(player));
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -447,38 +428,13 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         if (permissionManager != null) {
             permissionManager.clearPlayer(event.getPlayer());
         }
-        trustManager.onPlayerQuit(event.getPlayer().getUniqueId());
+        awaitingHello.remove(event.getPlayer().getUniqueId());
+        sessions.onPlayerQuit(event.getPlayer().getUniqueId());
     }
 
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] message) {
-        if (HaikyoChannels.LINK.equals(channel)) {
-            if (trustManager.effectiveRole() != TrustManager.ServerRole.BACKEND) {
-                return;
-            }
-            HaikyoLinkCodec.DecodeResult res = trustManager.handleIncomingLink(player.getUniqueId(), message);
-            if (!res.valid()) {
-                getLogger().warning(localization.get("log.proxy_fallback_bad_hmac", player.getName())
-                        + " (" + res.failureCode() + ")");
-                // Safe fallback: perform standalone hello + attestation verification
-                PlatformScheduler.runForPlayer(this, player, () -> {
-                    trustManager.sendHello(player.getUniqueId());
-                    trustManager.issueAttestChallenge(player.getUniqueId());
-                });
-            } else {
-                if (permissionManager != null) {
-                    permissionManager.syncPlayer(player.getUniqueId());
-                }
-                if (luckPermsHandle != null) {
-                    luckPermsHandle.signalPlayerUpdate(player.getUniqueId());
-                }
-                if (waypointsMod.isRegistered()) {
-                    PlatformScheduler.runForPlayer(this, player, () -> waypointsMod.sendSync(player.getUniqueId()));
-                }
-            }
-            return;
-        }
-        trustManager.handleClientMessage(player.getUniqueId(), channel, message);
+        sessions.handleClientMessage(player.getUniqueId(), channel, message);
     }
 
     // -------------------------------------------------------------------------
@@ -487,32 +443,32 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
 
     private void scheduleHandshake(Player player) {
         final UUID playerId = player.getUniqueId();
-        // Wait 2 ticks so client completes channel registration before receiving hello / link_request
-        PlatformScheduler.runForPlayerDelayed(this, player, () -> {
-            if (!player.isOnline()) {
-                return;
-            }
-            trustManager.sendHello(playerId);
-            if (trustManager.effectiveRole() == TrustManager.ServerRole.BACKEND) {
-                byte[] reqFrame = WireFrame.encodeUnfragmented(
-                        HaikyoChannels.PKT_LINK_REQUEST,
-                        HaikyoLinkCodec.encodeLinkRequest(playerId)
-                );
-                sendPluginPacket(playerId, HaikyoChannels.LINK, reqFrame);
-            }
-        }, 2L);
+        // The channel may have been registered before the join; if not, onChannelRegistered greets
+        PlatformScheduler.runForPlayerDelayed(this, player, () -> greet(player), 2L);
 
-        // Enforce require-haikyo / requires-haikyo.json timeout
-        long timeoutTicks = Math.max(60L, trustManager.config().attestationTimeoutSeconds() * 20L + 10L);
+        // Enforce require-haikyo
+        long timeoutTicks = sessions.config().handshakeTimeoutSeconds() * 20L + 10L;
         PlatformScheduler.runForPlayerDelayed(this, player, () -> {
             if (!player.isOnline()) {
                 return;
             }
-            Optional<String> kickKey = trustManager.checkAttestationTimeout(playerId);
+            Optional<String> kickKey = sessions.checkHandshakeTimeout(playerId);
             if (kickKey.isPresent()) {
                 kickPlayerLocalized(playerId, kickKey.get(), "");
             }
         }, timeoutTicks);
+    }
+
+    /**
+     * Sends {@code hello} once per join, as soon as the client listens. The server silently drops messages
+     * on a channel the client has not registered, and a slow PC registers late.
+     */
+    private void greet(Player player) {
+        if (player.isOnline()
+                && player.getListeningPluginChannels().contains(HaikyoChannels.CONTROL)
+                && awaitingHello.remove(player.getUniqueId())) {
+            sessions.sendHello(player.getUniqueId());
+        }
     }
 
     private boolean sendPluginPacket(UUID playerId, String channel, byte[] wireFrame) {
@@ -528,30 +484,6 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         }
     }
 
-    private void sendBackendLinkSync(UUID preferredPlayerId, byte[] wireFrame) {
-        Player carrier = preferredPlayerId != null ? Bukkit.getPlayer(preferredPlayerId) : null;
-        if (carrier == null || !carrier.isOnline()) {
-            for (Player online : Bukkit.getOnlinePlayers()) {
-                if (online.isOnline()) {
-                    carrier = online;
-                    break;
-                }
-            }
-        }
-        if (carrier == null || !carrier.isOnline()) {
-            return;
-        }
-        final Player targetCarrier = carrier;
-        PlatformScheduler.runForPlayer(this, targetCarrier, () -> {
-            if (targetCarrier.isOnline()) {
-                try {
-                    targetCarrier.sendPluginMessage(this, HaikyoChannels.LINK, wireFrame);
-                } catch (IllegalArgumentException ignored) {
-                }
-            }
-        });
-    }
-
     private void kickPlayerLocalized(UUID playerId, String reasonKey, String detail) {
         Player player = Bukkit.getPlayer(playerId);
         if (player == null || !player.isOnline()) {
@@ -562,10 +494,8 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
                 return;
             }
             String locale = PlatformCompat.getPlayerLocale(player, localization.defaultLocale());
-            String downloadUrl = trustManager.config().downloadUrl();
-            String msg = ("kick.attestation_failed".equals(reasonKey) || "kick.suspect_blocked".equals(reasonKey))
-                    ? localization.getForLocale(locale, reasonKey, detail, downloadUrl)
-                    : localization.getForLocale(locale, reasonKey, downloadUrl);
+            String msg = KickMessages.render(
+                    localization, locale, reasonKey, detail, sessions.config().downloadUrl());
             PlatformCompat.kickPlayer(player, msg);
         });
     }
@@ -579,7 +509,6 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         for (String ch : HaikyoChannels.CORE_CHANNELS) {
             safeRegisterChannel(messenger, ch);
         }
-        safeRegisterChannel(messenger, HaikyoChannels.LINK);
     }
 
     private void safeRegisterChannel(Messenger messenger, String channel) {
@@ -616,18 +545,10 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         registeredDynamicChannels.clear();
     }
 
-    private TrustManager.ServerRole resolveEffectiveRole(HaikyoConfig cfg) {
-        String configured = cfg.configuredRole();
-        boolean wantsBackend = "backend".equals(configured)
-                || ("auto".equals(configured) && detectProxyForwarding());
-        if (wantsBackend) {
-            if (Java8Compat.isBlank(cfg.linkSharedSecret())) {
-                getLogger().warning(localization.get("log.proxy_fallback_no_secret"));
-                return TrustManager.ServerRole.STANDALONE;
-            }
-            return TrustManager.ServerRole.BACKEND;
-        }
-        return TrustManager.ServerRole.STANDALONE;
+    private ServerRole resolveEffectiveRole(HaikyoConfig cfg) {
+        boolean backend = "backend".equals(cfg.configuredRole())
+                || ("auto".equals(cfg.configuredRole()) && detectProxyForwarding());
+        return backend ? ServerRole.BACKEND : ServerRole.STANDALONE;
     }
 
     private boolean detectProxyForwarding() {
@@ -680,10 +601,9 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         Path cfgFile = getDataFolder().toPath().resolve("config.yml");
         if (Files.isRegularFile(cfgFile)) {
             try {
-                java.util.List<String> added = dev.haikyo.core.config.ConfigUpdater.updateFile(cfgFile);
-                if (!added.isEmpty()) {
-                    getLogger().info("config.yml updated with new options (old file kept as config.yml.bak): "
-                            + String.join(", ", added));
+                ConfigUpdater.Result updated = ConfigUpdater.updateFile(cfgFile);
+                if (updated.changed()) {
+                    getLogger().info(updated.summary());
                 }
             } catch (IOException | RuntimeException e) {
                 getLogger().warning("Could not update config.yml with new options: " + e.getMessage());

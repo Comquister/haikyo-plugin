@@ -84,7 +84,7 @@ final class ModsV2Command {
             out.send(sender, "command.player_not_found", args[1]);
             return;
         }
-        Map<String, ModRule> rules = plugin.trustManager().effectiveRules(target.getUniqueId());
+        Map<String, ModRule> rules = plugin.sessions().effectiveRules(target.getUniqueId());
         out.send(sender, "command.rules.header", target.getName(), target.getWorld().getName());
         if (rules.isEmpty()) {
             out.send(sender, "command.rules.empty");
@@ -258,7 +258,7 @@ final class ModsV2Command {
             return;
         }
         UUID id = ((Player) sender).getUniqueId();
-        if (!plugin.trustManager().isHaikyoClient(id)) {
+        if (!plugin.sessions().isHaikyoClient(id)) {
             out.send(sender, "command.map.share_no_client");
             return;
         }

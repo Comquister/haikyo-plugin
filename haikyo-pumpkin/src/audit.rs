@@ -1,14 +1,15 @@
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Quem consultou quem e quando.
 pub struct AuditLogger {
-    path: String,
+    path: PathBuf,
 }
 
 impl AuditLogger {
-    pub fn new(path: impl Into<String>) -> Self {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
 
@@ -17,14 +18,16 @@ impl AuditLogger {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let line =
+            format!("[{now}] actor={actor} action={action} target={target} details={details}")
+                .replace(char::is_control, " ");
 
-        let line = format!(
-            "[{}] actor={} action={} target={} details={}\n",
-            now, actor, action, target, details
-        );
-
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(Path::new(&self.path)) {
-            let _ = f.write_all(line.as_bytes());
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            let _ = writeln!(f, "{line}");
         }
     }
 }

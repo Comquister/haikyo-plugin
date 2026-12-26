@@ -18,7 +18,6 @@
 package dev.haikyo.core.permissions;
 
 import dev.haikyo.api.PlayerSession;
-import dev.haikyo.api.TrustLevel;
 import dev.haikyo.core.config.HaikyoConfig;
 import dev.haikyo.core.util.Java8Compat;
 
@@ -36,8 +35,6 @@ import java.util.Set;
  */
 public final class HaikyoContextData {
     public static final String KEY_CLIENT = "haikyo-client";
-    public static final String KEY_ATTESTED = "haikyo-attested";
-    public static final String KEY_TRUST = "haikyo-trust";
     public static final String KEY_CHANNEL = "haikyo-channel";
 
     private HaikyoContextData() {
@@ -50,16 +47,11 @@ public final class HaikyoContextData {
         Map<String, String> ctx = new LinkedHashMap<String, String>();
         if (sessionOpt == null || !sessionOpt.isPresent()) {
             ctx.put(KEY_CLIENT, "false");
-            ctx.put(KEY_ATTESTED, "false");
-            ctx.put(KEY_TRUST, TrustLevel.NONE.wireName());
             return ctx;
         }
         PlayerSession s = sessionOpt.get();
         boolean isClient = s.haikyoClient();
-        boolean isAttested = s.trustLevel() == TrustLevel.ATTESTED;
         ctx.put(KEY_CLIENT, isClient ? "true" : "false");
-        ctx.put(KEY_ATTESTED, isAttested ? "true" : "false");
-        ctx.put(KEY_TRUST, s.trustLevel().wireName());
         if (isClient && !Java8Compat.isBlank(s.clientChannel())) {
             ctx.put(KEY_CHANNEL, s.clientChannel().trim().toLowerCase(Locale.ROOT));
         }
@@ -68,7 +60,7 @@ public final class HaikyoContextData {
 
     /**
      * Computes the set of built-in extra permission nodes that should be granted right now
-     * for a player according to {@code permissions.on-haikyo} and {@code permissions.on-attested}.
+     * for a player according to {@code permissions.on-haikyo}.
      */
     public static Set<String> grantedPermissionsFor(Optional<PlayerSession> sessionOpt, HaikyoConfig.PermissionsConfig permCfg) {
         if (sessionOpt == null || !sessionOpt.isPresent() || permCfg == null) {
@@ -78,13 +70,6 @@ public final class HaikyoContextData {
         Set<String> granted = new LinkedHashSet<String>();
         if (s.haikyoClient()) {
             for (String node : permCfg.onHaikyo()) {
-                if (!Java8Compat.isBlank(node)) {
-                    granted.add(node.trim());
-                }
-            }
-        }
-        if (s.trustLevel() == TrustLevel.ATTESTED) {
-            for (String node : permCfg.onAttested()) {
                 if (!Java8Compat.isBlank(node)) {
                     granted.add(node.trim());
                 }

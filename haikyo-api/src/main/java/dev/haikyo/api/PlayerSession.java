@@ -17,19 +17,20 @@
  */
 package dev.haikyo.api;
 
+import dev.haikyo.api.query.QueryKind;
+
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Immutable snapshot of a connected player's Haikyo session.
+ * Immutable snapshot of a connected player's Haikyo session. Everything but the id and
+ * {@link #connectedAt()} is what the client said.
  */
 public final class PlayerSession {
     private final UUID playerId;
@@ -37,16 +38,12 @@ public final class PlayerSession {
     private final int protocolVersion;
     private final String clientVersion;
     private final String clientChannel;
-    private final TrustLevel trustLevel;
-    private final boolean sampledUnrelaxed;
     private final Set<String> negotiatedChannels;
     private final Map<String, String> modCapabilities;
     private final Set<String> consentedScopes;
-    private final List<String> signals;
+    private final Set<String> declinedScopes;
+    private final Set<QueryKind> availableQueries;
     private final Instant connectedAt;
-    private final Instant attestedAt;
-    private final Instant lastReportAt;
-    private final String proxyId;
 
     public PlayerSession(
             UUID playerId,
@@ -54,64 +51,48 @@ public final class PlayerSession {
             int protocolVersion,
             String clientVersion,
             String clientChannel,
-            TrustLevel trustLevel,
-            boolean sampledUnrelaxed,
             Set<String> negotiatedChannels,
             Map<String, String> modCapabilities,
             Set<String> consentedScopes,
-            List<String> signals,
-            Instant connectedAt,
-            Instant attestedAt,
-            Instant lastReportAt,
-            String proxyId
+            Set<String> declinedScopes,
+            Set<QueryKind> availableQueries,
+            Instant connectedAt
     ) {
         this.playerId = Objects.requireNonNull(playerId, "playerId");
         this.haikyoClient = haikyoClient;
         this.protocolVersion = protocolVersion;
-        this.clientVersion = clientVersion;
-        this.clientChannel = clientChannel;
-        this.trustLevel = Objects.requireNonNull(trustLevel, "trustLevel");
-        this.sampledUnrelaxed = sampledUnrelaxed;
-        this.negotiatedChannels = negotiatedChannels == null
-                ? Collections.<String>emptySet()
-                : Collections.unmodifiableSet(new LinkedHashSet<String>(negotiatedChannels));
+        this.clientVersion = clientVersion == null ? "" : clientVersion;
+        this.clientChannel = clientChannel == null ? "" : clientChannel;
+        this.negotiatedChannels = copy(negotiatedChannels);
         this.modCapabilities = modCapabilities == null
                 ? Collections.<String, String>emptyMap()
                 : Collections.unmodifiableMap(new LinkedHashMap<String, String>(modCapabilities));
-        this.consentedScopes = consentedScopes == null
-                ? Collections.<String>emptySet()
-                : Collections.unmodifiableSet(new LinkedHashSet<String>(consentedScopes));
-        this.signals = signals == null
-                ? Collections.<String>emptyList()
-                : Collections.unmodifiableList(new ArrayList<String>(signals));
+        this.consentedScopes = copy(consentedScopes);
+        this.declinedScopes = copy(declinedScopes);
+        this.availableQueries = copy(availableQueries);
         this.connectedAt = Objects.requireNonNull(connectedAt, "connectedAt");
-        this.attestedAt = attestedAt;
-        this.lastReportAt = lastReportAt;
-        this.proxyId = proxyId;
+    }
+
+    private static <T> Set<T> copy(Set<T> in) {
+        return in == null ? Collections.<T>emptySet() : Collections.unmodifiableSet(new LinkedHashSet<T>(in));
     }
 
     public UUID playerId() { return playerId; }
+    /** Whether the client answered the {@code hello}. */
     public boolean haikyoClient() { return haikyoClient; }
     public int protocolVersion() { return protocolVersion; }
+    /** Empty until the player accepts the {@code version} or {@code game} scope. */
     public String clientVersion() { return clientVersion; }
+    /** Release channel of the client, for example {@code release}. */
     public String clientChannel() { return clientChannel; }
-    public TrustLevel trustLevel() { return trustLevel; }
-    public boolean sampledUnrelaxed() { return sampledUnrelaxed; }
     public Set<String> negotiatedChannels() { return negotiatedChannels; }
     public Map<String, String> modCapabilities() { return modCapabilities; }
     public Set<String> consentedScopes() { return consentedScopes; }
-    public List<String> signals() { return signals; }
+    /** A requested scope that is neither consented nor declined has no answer yet. */
+    public Set<String> declinedScopes() { return declinedScopes; }
+    /** Queries the client answers right now. */
+    public Set<QueryKind> availableQueries() { return availableQueries; }
     public Instant connectedAt() { return connectedAt; }
-    public Instant attestedAt() { return attestedAt; }
-    public Instant lastReportAt() { return lastReportAt; }
-    public String proxyId() { return proxyId; }
-
-    /**
-     * Returns whether anticheat checks marked {@code relaxed} may be relaxed for this player.
-     */
-    public boolean isRelaxedEligible() {
-        return trustLevel == TrustLevel.ATTESTED && !sampledUnrelaxed;
-    }
 
     @Override
     public boolean equals(Object o) {
@@ -120,37 +101,31 @@ public final class PlayerSession {
         PlayerSession that = (PlayerSession) o;
         return haikyoClient == that.haikyoClient
                 && protocolVersion == that.protocolVersion
-                && sampledUnrelaxed == that.sampledUnrelaxed
-                && Objects.equals(playerId, that.playerId)
-                && Objects.equals(clientVersion, that.clientVersion)
-                && Objects.equals(clientChannel, that.clientChannel)
-                && trustLevel == that.trustLevel
-                && Objects.equals(negotiatedChannels, that.negotiatedChannels)
-                && Objects.equals(modCapabilities, that.modCapabilities)
-                && Objects.equals(consentedScopes, that.consentedScopes)
-                && Objects.equals(signals, that.signals)
-                && Objects.equals(connectedAt, that.connectedAt)
-                && Objects.equals(attestedAt, that.attestedAt)
-                && Objects.equals(lastReportAt, that.lastReportAt)
-                && Objects.equals(proxyId, that.proxyId);
+                && playerId.equals(that.playerId)
+                && clientVersion.equals(that.clientVersion)
+                && clientChannel.equals(that.clientChannel)
+                && negotiatedChannels.equals(that.negotiatedChannels)
+                && modCapabilities.equals(that.modCapabilities)
+                && consentedScopes.equals(that.consentedScopes)
+                && declinedScopes.equals(that.declinedScopes)
+                && availableQueries.equals(that.availableQueries)
+                && connectedAt.equals(that.connectedAt);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(playerId, haikyoClient, protocolVersion, clientVersion, clientChannel,
-                trustLevel, sampledUnrelaxed, negotiatedChannels, modCapabilities, consentedScopes,
-                signals, connectedAt, attestedAt, lastReportAt, proxyId);
+                negotiatedChannels, modCapabilities, consentedScopes, declinedScopes, availableQueries, connectedAt);
     }
 
     @Override
     public String toString() {
         return "PlayerSession[playerId=" + playerId
                 + ", haikyoClient=" + haikyoClient
-                + ", protocolVersion=" + protocolVersion
                 + ", clientVersion=" + clientVersion
                 + ", clientChannel=" + clientChannel
-                + ", trustLevel=" + trustLevel
-                + ", sampledUnrelaxed=" + sampledUnrelaxed
-                + ", proxyId=" + proxyId + "]";
+                + ", consentedScopes=" + consentedScopes
+                + ", declinedScopes=" + declinedScopes
+                + ", availableQueries=" + availableQueries + "]";
     }
 }

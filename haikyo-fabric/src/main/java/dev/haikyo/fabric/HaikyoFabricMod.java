@@ -18,13 +18,17 @@
 package dev.haikyo.fabric;
 
 import dev.haikyo.api.HaikyoApiProvider;
+import dev.haikyo.core.admin.AdminCommands;
 import dev.haikyo.core.admin.AuditLogger;
+import dev.haikyo.core.admin.LibraryReportWriter;
 import dev.haikyo.core.admin.ScreenshotDeliveryService;
+import dev.haikyo.core.config.ConfigUpdater;
 import dev.haikyo.core.config.HaikyoConfig;
+import dev.haikyo.core.i18n.KickMessages;
 import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.protocol.HaikyoChannels;
-import dev.haikyo.core.store.RequiresHaikyoStore;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
+import dev.haikyo.core.session.ServerRole;
 import dev.haikyo.core.util.JsonCodec;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents;
@@ -53,15 +57,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ForkJoinPool;
 
 /**
  * Fabric 26.3 server mod entrypoint reusing {@code haikyo-core} and {@code haikyo-api}:
- * full protocol handshake, Ed25519 attestation, {@code mods.rules}, trust levels,
- * {@code haikyo:mod/waypoints}, {@code haikyo:admin}, {@code haikyo:voice} and the mods v2
+ * handshake, {@code mods.rules}, client queries, voice moderation, {@code haikyo:mod/waypoints} and the mods v2
  * endpoints {@code jei@1}, {@code map@1} and {@code replay@1} (server-side {@code lod@1} is Paper-only).
  */
 public final class HaikyoFabricMod implements ModInitializer {
@@ -76,9 +78,11 @@ public final class HaikyoFabricMod implements ModInitializer {
     private Path dataDir;
     private volatile MinecraftServer currentServer;
     private volatile Localization localization;
-    private TrustManager trustManager;
+    private HaikyoSessions sessions;
     private AuditLogger auditLogger;
     private ScreenshotDeliveryService screenshotService;
+    private LibraryReportWriter libraryReports;
+    private AdminCommands adminCommands;
     private LuckPermsFabricHook.Handle luckPermsHandle;
     private FabricModsV2 modsV2;
     private long serverTicks;
@@ -92,28 +96,19 @@ public final class HaikyoFabricMod implements ModInitializer {
         HaikyoConfig cfg = loadConfigFromDisk();
         this.localization = Localization.loadDefault(cfg.language(), dataDir.resolve("lang"));
 
-        RequiresHaikyoStore store = new RequiresHaikyoStore(dataDir.resolve("requires-haikyo.json"));
-        try {
-            store.load();
-        } catch (IOException e) {
-            LOGGER.warn("Failed to load requires-haikyo.json: {}", e.getMessage());
-        }
-
         String modVersion = FabricLoader.getInstance()
                 .getModContainer("haikyo")
                 .map(c -> c.getMetadata().getVersion().getFriendlyString())
-                .orElse("0.1.0-SNAPSHOT");
+                .orElse("0.7.0");
 
-        this.trustManager = new TrustManager(
+        this.sessions = new HaikyoSessions(
                 cfg,
-                TrustManager.ServerRole.STANDALONE,
+                roleOf(cfg),
                 modVersion,
-                store,
                 this::sendPacket,
                 this::kickPlayerLocalized,
-                (ch, reg) -> { },
-                Clock.systemUTC(),
-                () -> ThreadLocalRandom.current().nextDouble()
+                null,
+                Clock.systemUTC()
         );
 
         this.auditLogger = new AuditLogger(
@@ -127,6 +122,10 @@ public final class HaikyoFabricMod implements ModInitializer {
                 Clock.systemUTC()
         );
         this.screenshotService.reconfigure(cfg.admin().screenshotDelivery());
+        this.libraryReports = new LibraryReportWriter(dataDir.resolve("libraries"), Clock.systemUTC());
+        sessions.queries().setAuditLogger(auditLogger);
+        this.adminCommands = new AdminCommands(
+                sessions, screenshotService, libraryReports, ForkJoinPool.commonPool());
 
         // Register all core haikyo:* + waypoints payload types up front (required before server start on Fabric)
         for (String ch : HaikyoChannels.CORE_CHANNELS) {
@@ -138,7 +137,7 @@ public final class HaikyoFabricMod implements ModInitializer {
         }
 
         // Mods v2: per-player effective rules + jei/map/replay endpoints
-        this.modsV2 = new FabricModsV2(() -> this.currentServer, trustManager, () -> this.localization, dataDir);
+        this.modsV2 = new FabricModsV2(() -> this.currentServer, sessions, () -> this.localization, dataDir);
         modsV2.service().enable();
         dev.haikyo.api.mods.HaikyoModsApiProvider.register(modsV2.service());
         ServerEntityLevelChangeEvents.AFTER_PLAYER_CHANGE_LEVEL.register((player, from, to) -> modsV2.track(player));
@@ -158,21 +157,15 @@ public final class HaikyoFabricMod implements ModInitializer {
         });
 
         configureWaypoints(cfg);
-        trustManager.addHandshakeListener(playerId -> {
-            if (trustManager.config().waypointsEnabled()) {
+        sessions.addHandshakeListener(playerId -> {
+            if (sessions.config().waypointsEnabled()) {
                 sendWaypointsSync(playerId);
             }
             if (luckPermsHandle != null) {
                 luckPermsHandle.signalPlayerUpdate(playerId);
             }
         });
-        trustManager.addTrustChangeListener(ev -> {
-            if (luckPermsHandle != null) {
-                luckPermsHandle.signalPlayerUpdate(ev.playerId());
-            }
-        });
-
-        HaikyoApiProvider.register(trustManager);
+        HaikyoApiProvider.register(sessions);
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 HaikyoFabricCommand.register(dispatcher, this));
@@ -180,12 +173,12 @@ public final class HaikyoFabricMod implements ModInitializer {
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             this.currentServer = server;
             this.serverTicks = 0L;
-            this.luckPermsHandle = LuckPermsFabricHook.tryRegister(() -> this.currentServer, trustManager);
+            this.luckPermsHandle = LuckPermsFabricHook.tryRegister(() -> this.currentServer, sessions);
             if (this.luckPermsHandle != null) {
                 LOGGER.info("Hooked into LuckPerms context calculator on Fabric.");
             }
             LOGGER.info("Haikyo Fabric enabled (require-haikyo={}, mod-rules={})",
-                    trustManager.config().requireHaikyo(), trustManager.config().modRules().size());
+                    sessions.config().requireHaikyo(), sessions.config().modRulesConfig().base().size());
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
@@ -198,19 +191,15 @@ public final class HaikyoFabricMod implements ModInitializer {
             if (screenshotService != null) {
                 screenshotService.close();
             }
-            HaikyoApiProvider.unregister(trustManager);
+            sessions.queries().close();
+            HaikyoApiProvider.unregister(sessions);
             dev.haikyo.api.mods.HaikyoModsApiProvider.unregister(modsV2.service());
             modsV2.service().disable();
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayer player = handler.getPlayer();
-            trustManager.onPlayerJoin(player.getUUID(), player.getGameProfile().name());
-            Optional<String> blocked = trustManager.checkJoinBlocked(player.getUUID());
-            if (blocked.isPresent()) {
-                kickPlayerLocalized(player.getUUID(), "kick.suspect_blocked", blocked.get());
-                return;
-            }
+            sessions.onPlayerJoin(player.getUUID(), player.getGameProfile().name());
             pendingHelloTick.put(player.getUUID(), serverTicks + 2L);
             modsV2.track(player);
             modsV2.service().onJoin(player.getUUID());
@@ -221,19 +210,25 @@ public final class HaikyoFabricMod implements ModInitializer {
             pendingHelloTick.remove(uuid);
             modsV2.service().onQuit(uuid);
             modsV2.forget(uuid);
-            trustManager.onPlayerQuit(uuid);
+            sessions.onPlayerQuit(uuid);
         });
 
         ServerTickEvents.END_SERVER_TICK.register(this::onServerTick);
     }
 
-    public static TrustManager trustManager() {
+    /** For the voice chat plugin, which Simple Voice Chat creates on its own; null before the mod starts. */
+    static HaikyoSessions currentSessions() {
         HaikyoFabricMod mod = instance;
-        return mod == null ? null : mod.trustManager;
+        return mod == null ? null : mod.sessions;
     }
 
-    public TrustManager getTrustManager() {
-        return trustManager;
+    public HaikyoSessions sessions() {
+        return sessions;
+    }
+
+    /** Fabric cannot tell that it is behind a proxy, so the owner says it with {@code role: backend}. */
+    private static ServerRole roleOf(HaikyoConfig cfg) {
+        return "backend".equals(cfg.configuredRole()) ? ServerRole.BACKEND : ServerRole.STANDALONE;
     }
 
     public Localization localization() {
@@ -244,8 +239,8 @@ public final class HaikyoFabricMod implements ModInitializer {
         return auditLogger;
     }
 
-    public ScreenshotDeliveryService screenshotService() {
-        return screenshotService;
+    public AdminCommands adminCommands() {
+        return adminCommands;
     }
 
     public MinecraftServer server() {
@@ -260,7 +255,7 @@ public final class HaikyoFabricMod implements ModInitializer {
         ensureDefaultConfigOnDisk();
         HaikyoConfig cfg = loadConfigFromDisk();
         this.localization = Localization.loadDefault(cfg.language(), dataDir.resolve("lang"));
-        trustManager.reloadConfig(cfg, TrustManager.ServerRole.STANDALONE);
+        sessions.reloadConfig(cfg, roleOf(cfg));
         auditLogger.setRetentionDays(cfg.admin().auditRetentionDays());
         screenshotService.reconfigure(cfg.admin().screenshotDelivery());
         configureWaypoints(cfg);
@@ -269,9 +264,9 @@ public final class HaikyoFabricMod implements ModInitializer {
         MinecraftServer srv = currentServer;
         if (srv != null) {
             for (ServerPlayer p : srv.getPlayerList().getPlayers()) {
-                if (trustManager.isHaikyoClient(p.getUUID())) {
-                    trustManager.sendModRules(p.getUUID());
-                    trustManager.sendVoiceConfig(p.getUUID());
+                if (sessions.isHaikyoClient(p.getUUID())) {
+                    sessions.sendModRules(p.getUUID());
+                    sessions.sendVoiceConfig(p.getUUID());
                     if (cfg.waypointsEnabled()) {
                         sendWaypointsSync(p.getUUID());
                     }
@@ -291,7 +286,7 @@ public final class HaikyoFabricMod implements ModInitializer {
                 if (serverTicks >= e.getValue()) {
                     it.remove();
                     if (server.getPlayerList().getPlayer(e.getKey()) != null) {
-                        trustManager.sendHello(e.getKey());
+                        sessions.sendHello(e.getKey());
                     }
                 }
             }
@@ -304,19 +299,20 @@ public final class HaikyoFabricMod implements ModInitializer {
             }
         }
 
-        // Check require-haikyo / attestation timeouts every second (20 ticks)
+        // Every second (20 ticks): unanswered queries and require-haikyo
         if (serverTicks % 20L == 0L) {
+            sessions.queries().expire();
             for (ServerPlayer p : new ArrayList<>(server.getPlayerList().getPlayers())) {
-                Optional<String> kickKey = trustManager.checkAttestationTimeout(p.getUUID());
-                kickKey.ifPresent(key -> kickPlayerLocalized(p.getUUID(), key, ""));
+                sessions.checkHandshakeTimeout(p.getUUID())
+                        .ifPresent(key -> kickPlayerLocalized(p.getUUID(), key, ""));
             }
         }
 
-        // Sweep missing reports, expired screenshots, and audit log every 10 seconds (200 ticks)
+        // Every 10 seconds (200 ticks): expired screenshots, audit lines and library lists
         if (serverTicks % 200L == 0L) {
-            trustManager.checkReportTimeouts();
             screenshotService.purgeExpired();
             auditLogger.pruneExpired();
+            libraryReports.pruneExpired(sessions.config().admin().auditRetentionDays());
         }
     }
 
@@ -328,13 +324,13 @@ public final class HaikyoFabricMod implements ModInitializer {
         channelTypes.put(channel, type);
         ServerPlayNetworking.registerGlobalReceiver(type, (payload, context) -> {
             UUID uuid = context.player().getUUID();
-            trustManager.handleClientMessage(uuid, channel, payload.data());
+            sessions.handleClientMessage(uuid, channel, payload.data());
         });
     }
 
     private void configureWaypoints(HaikyoConfig cfg) {
         if (cfg.waypointsEnabled()) {
-            trustManager.registerModEndpoint("waypoints", "1", (playerId, modId, payload) -> {
+            sessions.registerModEndpoint("waypoints", "1", (playerId, modId, payload) -> {
                 try {
                     Map<String, Object> obj = JsonCodec.parseObject(new String(payload, StandardCharsets.UTF_8));
                     if ("request_sync".equals(JsonCodec.asString(obj, "op", ""))) {
@@ -344,19 +340,19 @@ public final class HaikyoFabricMod implements ModInitializer {
                 }
             });
         } else {
-            trustManager.unregisterModEndpoint("waypoints");
+            sessions.unregisterModEndpoint("waypoints");
         }
     }
 
     private void sendWaypointsSync(UUID playerId) {
         List<Map<String, Object>> markerMaps = new ArrayList<>();
-        for (HaikyoConfig.WaypointMarker m : trustManager.config().waypointMarkers()) {
+        for (HaikyoConfig.WaypointMarker m : sessions.config().waypointMarkers()) {
             markerMaps.add(m.toJsonMap());
         }
         Map<String, Object> msg = new LinkedHashMap<>();
         msg.put("op", "sync");
         msg.put("markers", markerMaps);
-        trustManager.sendToPlayer(playerId, "waypoints", JsonCodec.stringify(msg).getBytes(StandardCharsets.UTF_8));
+        sessions.sendToPlayer(playerId, "waypoints", JsonCodec.stringify(msg).getBytes(StandardCharsets.UTF_8));
     }
 
     private boolean sendPacket(UUID playerId, String channel, byte[] wireFrame) {
@@ -391,11 +387,8 @@ public final class HaikyoFabricMod implements ModInitializer {
                 return;
             }
             String locale = Localization.normalizeLocale(player.clientInformation().language());
-            String url = trustManager.config().downloadUrl();
-            String msg = ("kick.attestation_failed".equals(reasonKey) || "kick.suspect_blocked".equals(reasonKey))
-                    ? localization.getForLocale(locale, reasonKey, detail, url)
-                    : localization.getForLocale(locale, reasonKey, url);
-            player.connection.disconnect(Component.literal(msg));
+            player.connection.disconnect(Component.literal(KickMessages.render(
+                    localization, locale, reasonKey, detail, sessions.config().downloadUrl())));
         });
     }
 
@@ -419,10 +412,9 @@ public final class HaikyoFabricMod implements ModInitializer {
         Path cfgFile = dataDir.resolve("config.yml");
         if (Files.isRegularFile(cfgFile)) {
             try {
-                java.util.List<String> added = dev.haikyo.core.config.ConfigUpdater.updateFile(cfgFile);
-                if (!added.isEmpty()) {
-                    LOGGER.info("config.yml updated with new options (old file kept as config.yml.bak): {}",
-                            String.join(", ", added));
+                ConfigUpdater.Result updated = ConfigUpdater.updateFile(cfgFile);
+                if (updated.changed()) {
+                    LOGGER.info(updated.summary());
                 }
             } catch (IOException | RuntimeException e) {
                 LOGGER.warn("Could not update config.yml with new options: {}", e.getMessage());

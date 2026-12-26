@@ -1,241 +1,174 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::RwLock;
-use uuid::Uuid;
+use std::time::Instant;
 
 use pumpkin_core::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use pumpkin_core::command::argument_types::core::string::StringArgumentType;
 use pumpkin_core::command::context::command_context::CommandContext;
+use pumpkin_core::command::node::detached::CommandDetachedNode;
 use pumpkin_core::command::node::{CommandExecutor, CommandExecutorResult};
+use pumpkin_util::permission::{Permission, PermissionDefault, PermissionLvl};
 use pumpkin_util::text::TextComponent;
 
-use crate::HaikyoPluginState;
-use crate::audit::AuditLogger;
-use crate::framing::encode_unfragmented;
-use crate::link::{RequireSync, encode_signed_require_sync};
-use crate::session::TrustLevel;
+use crate::Shared;
+use crate::state::{QueryCommand, Requester};
 
-struct HaikyoInfoExecutor {
-    state: Arc<RwLock<HaikyoPluginState>>,
+/// Exigida pelo `/haikyo` inteiro; cada subcomando pede também a sua.
+pub const PERMISSION: &str = "haikyo-pumpkin:haikyo.admin";
+pub const STATUS_PERMISSION: &str = "haikyo-pumpkin:haikyo.command.status";
+const NO_PERMISSION: &str = "§cVocê não tem permissão para este comando.";
+
+/// Quem recebe `haikyo.admin` leva tudo: as consultas pelo prefixo do nome, o status como filho.
+pub fn permissions() -> Vec<Permission> {
+    let op = || PermissionDefault::Op(PermissionLvl::Two);
+    let mut admin = Permission::new(PERMISSION, "Permite usar o comando /haikyo", op());
+    admin.add_child(STATUS_PERMISSION, true);
+    let mut all = vec![
+        admin,
+        Permission::new(STATUS_PERMISSION, "Permite usar /haikyo status", op()),
+    ];
+    all.extend(QueryCommand::ALL.map(|command| {
+        let description = format!("Permite usar /haikyo {}", command.name());
+        Permission::new(command.permission(), &description, op())
+    }));
+    all
 }
 
-impl CommandExecutor for HaikyoInfoExecutor {
+fn say(context: &CommandContext, text: &str) {
+    context
+        .source
+        .send_message(TextComponent::text(format!("§6[Haikyo]§r {text}")));
+}
+
+struct HaikyoUsageExecutor;
+
+impl CommandExecutor for HaikyoUsageExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let state = self.state.clone();
-        tokio::spawn(async move {
-            let s = state.read().await;
-            let total = s.sessions.len();
-            let haikyo_count = s.sessions.values().filter(|sess| sess.is_haikyo).count();
-            let attested_count = s
-                .sessions
-                .values()
-                .filter(|sess| sess.trust_level == TrustLevel::Attested)
-                .count();
-
-            tracing::info!(
-                "[Haikyo Info] Online: {} | Haikyo: {} | Attested: {}",
-                total, haikyo_count, attested_count
-            );
-        });
-
-        let reply = TextComponent::text("§6[Haikyo]§r Informações solicitadas. Verifique o console.");
-        context.source.send_message(reply);
-        Ok(1)
-    }
-}
-
-struct HaikyoSuspectExecutor {
-    state: Arc<RwLock<HaikyoPluginState>>,
-    audit: Arc<AuditLogger>,
-}
-
-impl CommandExecutor for HaikyoSuspectExecutor {
-    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let target_name = match StringArgumentType::get(context, "target") {
-            Ok(name) => name.to_string(),
-            Err(_) => {
-                context.source.send_message(TextComponent::text("§c[Haikyo] Jogador alvo não especificado."));
-                return Ok(0);
-            }
-        };
-
-        let reason = match StringArgumentType::get(context, "reason") {
-            Ok(r) => r.to_string(),
-            Err(_) => "manual_suspect".to_string(),
-        };
-
-        let state = self.state.clone();
-        let audit = self.audit.clone();
-        let target_name_cloned = target_name.clone();
-        let reason_cloned = reason.clone();
-
-        tokio::spawn(async move {
-            let mut s = state.write().await;
-            let target_lower = target_name_cloned.to_lowercase();
-
-            // Encontrar jogador pelo nome
-            let found_uuid_and_player = s.sessions.iter_mut().find_map(|(uuid, sess)| {
-                if sess.username.to_lowercase() == target_lower {
-                    sess.trust_level = TrustLevel::Suspect;
-                    Some((*uuid, sess.username.clone()))
-                } else {
-                    None
-                }
-            });
-
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64;
-
-            let (target_uuid, real_name) = match found_uuid_and_player {
-                Some((uuid, name)) => (uuid, name),
-                None => (Uuid::nil(), target_name_cloned.clone()),
-            };
-
-            // Adicionar à lista de required_players
-            s.required_players.insert(target_lower.clone());
-            if target_uuid != Uuid::nil() {
-                s.required_players.insert(target_uuid.to_string().to_lowercase());
-            }
-
-            audit.log_action("haikyo", "suspect_marked", &real_name, &format!("reason={} by=Console/Admin", reason_cloned));
-            tracing::info!("[Haikyo] Jogador {} marcado como SUSPECT ({})", real_name, reason_cloned);
-
-            // Sincronizar com Proxy (Velocity) se configurado
-            if s.config.publish_requires_to_proxy && !s.config.link_shared_secret.is_empty() && target_uuid != Uuid::nil() {
-                let sync = RequireSync {
-                    require: true,
-                    player_uuid: target_uuid,
-                    player_name: real_name.clone(),
-                    reason: reason_cloned.clone(),
-                    issued_at: now,
-                };
-
-                match encode_signed_require_sync(&sync, &s.config.link_shared_secret) {
-                    Ok(body) => {
-                        let _frame = encode_unfragmented(0x03, &body);
-                        tracing::info!(
-                            "[Haikyo Link] Pacote HKRQ (0x03) gerado para o Proxy via conexão de {}",
-                            real_name
-                        );
-                    }
-                    Err(e) => {
-                        tracing::error!("[Haikyo Link] Falha ao codificar HKRQ: {}", e);
-                    }
-                }
-            }
-        });
-
-        let msg = format!(
-            "§6[Haikyo]§r Jogador §e{}§r marcado como §cSUSPEITO§r ({})",
-            target_name, reason
+        say(
+            context,
+            "Uso: /haikyo status [jogador] | /haikyo <info|dlls|hwid|screenshot> <jogador>",
         );
-        context.source.send_message(TextComponent::text(msg));
         Ok(1)
     }
 }
 
-struct HaikyoPardonExecutor {
-    state: Arc<RwLock<HaikyoPluginState>>,
-    audit: Arc<AuditLogger>,
+struct HaikyoStatusExecutor {
+    shared: Arc<Shared>,
 }
 
-impl CommandExecutor for HaikyoPardonExecutor {
+impl CommandExecutor for HaikyoStatusExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let target_name = match StringArgumentType::get(context, "target") {
-            Ok(name) => name.to_string(),
-            Err(_) => {
-                context.source.send_message(TextComponent::text("§c[Haikyo] Jogador alvo não especificado."));
-                return Ok(0);
-            }
-        };
-
-        let state = self.state.clone();
-        let audit = self.audit.clone();
-        let target_name_cloned = target_name.clone();
-
-        tokio::spawn(async move {
-            let mut s = state.write().await;
-            let target_lower = target_name_cloned.to_lowercase();
-
-            s.required_players.remove(&target_lower);
-
-            let found = s.sessions.iter_mut().find_map(|(uuid, sess)| {
-                if sess.username.to_lowercase() == target_lower {
-                    sess.trust_level = if sess.is_haikyo { TrustLevel::Attested } else { TrustLevel::None };
-                    Some((*uuid, sess.username.clone()))
-                } else {
-                    None
-                }
-            });
-
-            if let Some((uuid, name)) = found {
-                s.required_players.remove(&uuid.to_string().to_lowercase());
-                audit.log_action("haikyo", "pardon", &name, "pardoned");
-                tracing::info!("[Haikyo] Jogador {} perdoado", name);
-
-                if s.config.publish_requires_to_proxy && !s.config.link_shared_secret.is_empty() {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs() as i64;
-                    let sync = RequireSync {
-                        require: false,
-                        player_uuid: uuid,
-                        player_name: name.clone(),
-                        reason: "pardon".into(),
-                        issued_at: now,
-                    };
-                    if let Ok(body) = encode_signed_require_sync(&sync, &s.config.link_shared_secret) {
-                        let _frame = encode_unfragmented(0x03, &body);
-                        tracing::info!("[Haikyo Link] Pacote HKRQ PARDON (0x03) gerado para o Proxy");
-                    }
-                }
-            }
-        });
-
-        let msg = format!("§6[Haikyo]§r Jogador §e{}§r perdoado.", target_name);
-        context.source.send_message(TextComponent::text(msg));
+        if !context.source.has_permission(STATUS_PERMISSION) {
+            say(context, NO_PERMISSION);
+            return Ok(0);
+        }
+        let target = StringArgumentType::get(context, "target").ok();
+        let text = self.shared.state().status(target);
+        say(context, &text);
         Ok(1)
     }
 }
 
-pub fn build_haikyo_command(
-    state: Arc<RwLock<HaikyoPluginState>>,
-    audit: Arc<AuditLogger>,
-) -> pumpkin_core::command::node::detached::CommandDetachedNode {
-    command("haikyo", "Comandos de administração e consulta do Haikyo Client")
-        .then(
-            literal("info")
-                .executes(HaikyoInfoExecutor { state: state.clone() }),
-        )
-        .then(
-            literal("suspect")
-                .then(
-                    argument("target", StringArgumentType::SingleWord)
-                        .then(
-                            argument("reason", StringArgumentType::GreedyPhrase)
-                                .executes(HaikyoSuspectExecutor {
-                                    state: state.clone(),
-                                    audit: audit.clone(),
-                                }),
-                        )
-                        .executes(HaikyoSuspectExecutor {
-                            state: state.clone(),
-                            audit: audit.clone(),
-                        }),
-                ),
-        )
-        .then(
-            literal("pardon")
-                .then(
-                    argument("target", StringArgumentType::SingleWord)
-                        .executes(HaikyoPardonExecutor {
-                            state: state.clone(),
-                            audit: audit.clone(),
-                        }),
-                ),
-        )
-        .into()
+struct HaikyoQueryExecutor {
+    shared: Arc<Shared>,
+    command: QueryCommand,
+}
+
+impl CommandExecutor for HaikyoQueryExecutor {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        if !context.source.has_permission(self.command.permission()) {
+            say(context, NO_PERMISSION);
+            return Ok(0);
+        }
+        let target = StringArgumentType::get(context, "target")?;
+        let to = context
+            .source
+            .as_player()
+            .map_or(Requester::Console, |player| {
+                Requester::Player(player.gameprofile.id)
+            });
+        let result = self.shared.state().start_query(
+            target,
+            self.command,
+            to,
+            &context.source.name,
+            Instant::now(),
+        );
+        match result {
+            Ok(effects) => {
+                self.shared.apply(context.source.server(), effects);
+                say(
+                    context,
+                    &format!("Consulta {} enviada para {target}.", self.command.name()),
+                );
+                Ok(1)
+            }
+            Err(why) => {
+                say(context, &format!("§c{why}"));
+                Ok(0)
+            }
+        }
+    }
+}
+
+pub fn build_haikyo_command(shared: &Arc<Shared>) -> CommandDetachedNode {
+    let target = || argument("target", StringArgumentType::SingleWord);
+    let status = || HaikyoStatusExecutor {
+        shared: Arc::clone(shared),
+    };
+    let mut root = command(
+        "haikyo",
+        "Comandos de administração e consulta do Haikyo Client",
+    )
+    .executes(HaikyoUsageExecutor)
+    .then(
+        literal("status")
+            .executes(status())
+            .then(target().executes(status())),
+    );
+    for command in QueryCommand::ALL {
+        let query = HaikyoQueryExecutor {
+            shared: Arc::clone(shared),
+            command,
+        };
+        root = root.then(literal(command.name()).then(target().executes(query)));
+    }
+    root.into()
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use pumpkin_util::permission::PermissionManager;
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn admin_grants_everything_except_what_is_denied() {
+        let manager = PermissionManager::new();
+        for permission in permissions() {
+            manager.register_permission(permission).expect("registro");
+        }
+        let nodes = || {
+            QueryCommand::ALL
+                .map(QueryCommand::permission)
+                .into_iter()
+                .chain([PERMISSION, STATUS_PERMISSION])
+        };
+        let staff = Uuid::from_u128(1);
+        let has = |node: &str, level| manager.has_permission(&staff, node, level);
+        for node in nodes() {
+            assert!(!has(node, PermissionLvl::Zero), "{node}");
+            assert!(has(node, PermissionLvl::Two), "{node}");
+        }
+
+        manager.set_permission(staff, PERMISSION, true);
+        for node in nodes() {
+            assert!(has(node, PermissionLvl::Zero), "{node}");
+        }
+        for node in [STATUS_PERMISSION, QueryCommand::Hwid.permission()] {
+            manager.set_permission(staff, node, false);
+            assert!(!has(node, PermissionLvl::Four), "{node}");
+        }
+        assert!(has(QueryCommand::Info.permission(), PermissionLvl::Zero));
+    }
 }

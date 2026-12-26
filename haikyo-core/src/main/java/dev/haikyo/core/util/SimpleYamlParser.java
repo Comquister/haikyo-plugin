@@ -131,9 +131,14 @@ public final class SimpleYamlParser {
             c.next();
             String key = unquote(line.text.substring(0, colon).trim());
             String val = line.text.substring(colon + 1).trim();
-            if (val.isEmpty()) {
-                if (c.hasNext() && c.peek().indent > baseIndent) {
+            boolean childrenBelow = c.hasNext() && c.peek().indent > baseIndent;
+            if (val.isEmpty() || (val.equals("[]") && childrenBelow)) {
+                // The bundled samples sit under "key: []": items below it replace the empty list.
+                if (childrenBelow) {
                     map.put(key, parseBlock(c, c.peek().indent));
+                } else if (c.hasNext() && c.peek().indent == baseIndent && c.peek().text.startsWith("- ")) {
+                    // YAML allows the items at the indent of their key.
+                    map.put(key, parseList(c, baseIndent));
                 } else {
                     map.put(key, new LinkedHashMap<>());
                 }
@@ -156,7 +161,10 @@ public final class SimpleYamlParser {
             List<Object> list = new ArrayList<>();
             if (!inner.isEmpty()) {
                 for (String part : splitTopLevel(inner, ',')) {
-                    list.add(parseScalar(part.trim()));
+                    // A comma may follow the last item.
+                    if (!part.trim().isEmpty()) {
+                        list.add(parseScalar(part.trim()));
+                    }
                 }
             }
             return list;
@@ -203,46 +211,116 @@ public final class SimpleYamlParser {
     private static List<String> splitTopLevel(String s, char sep) {
         List<String> out = new ArrayList<>();
         int start = 0;
-        boolean inSingle = false;
-        boolean inDouble = false;
         int depth = 0;
-        for (int i = 0; i < s.length(); i++) {
+        for (int i = 0; i < s.length(); i = quotedEnd(s, i) + 1) {
             char c = s.charAt(i);
-            if (c == '\'' && !inDouble) {
-                inSingle = !inSingle;
-            } else if (c == '"' && !inSingle && (i == 0 || s.charAt(i - 1) != '\\')) {
-                inDouble = !inDouble;
-            } else if (!inSingle && !inDouble) {
-                if (c == '[' || c == '{') {
-                    depth++;
-                } else if (c == ']' || c == '}') {
-                    depth--;
-                } else if (c == sep && depth == 0) {
-                    out.add(s.substring(start, i));
-                    start = i + 1;
-                }
+            if (c == '[' || c == '{') {
+                depth++;
+            } else if (c == ']' || c == '}') {
+                depth--;
+            } else if (c == sep && depth == 0) {
+                out.add(s.substring(start, i));
+                start = i + 1;
             }
         }
         out.add(s.substring(start));
         return out;
     }
 
+    /** The colon after the key of {@code key: value}; an inline list or map has none of its own. */
     private static int findMappingColon(String text) {
-        boolean inSingle = false;
-        boolean inDouble = false;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '\'' && !inDouble) {
-                inSingle = !inSingle;
-            } else if (c == '"' && !inSingle && (i == 0 || text.charAt(i - 1) != '\\')) {
-                inDouble = !inDouble;
-            } else if (!inSingle && !inDouble && c == ':') {
-                if (i + 1 == text.length() || text.charAt(i + 1) == ' ') {
-                    return i;
-                }
+        if (isInline(text)) {
+            return -1;
+        }
+        for (int i = 0; i < text.length(); i = quotedEnd(text, i) + 1) {
+            if (text.charAt(i) == ':' && (i + 1 == text.length() || text.charAt(i + 1) == ' ')) {
+                return i;
             }
         }
         return -1;
+    }
+
+    private static boolean isInline(String value) {
+        return value.startsWith("{") || value.startsWith("[");
+    }
+
+    /**
+     * The end of the quoted text that opens at {@code i}, or {@code i} itself when none does. Quotes
+     * only open where a value starts, so the apostrophe of {@code Steve's} is a plain character.
+     */
+    private static int quotedEnd(String s, int i) {
+        char quote = s.charAt(i);
+        if (quote != '"' && quote != '\'') {
+            return i;
+        }
+        int before = i - 1;
+        while (before >= 0 && Character.isWhitespace(s.charAt(before))) {
+            before--;
+        }
+        if (before >= 0 && "[{,:-".indexOf(s.charAt(before)) < 0) {
+            return i;
+        }
+        for (int j = i + 1; j < s.length(); j++) {
+            char c = s.charAt(j);
+            if (quote == '"' && c == '\\') {
+                j++;
+            } else if (c == quote) {
+                if (quote == '\'' && j + 1 < s.length() && s.charAt(j + 1) == '\'') {
+                    j++;
+                } else {
+                    return j;
+                }
+            }
+        }
+        return s.length();
+    }
+
+    /** True when the inline list or map that {@code value} starts with is also closed in it. */
+    private static boolean closes(String value) {
+        int depth = 0;
+        for (int i = 0; i < value.length(); i = quotedEnd(value, i) + 1) {
+            char c = value.charAt(i);
+            if (c == '[' || c == '{') {
+                depth++;
+            } else if ((c == ']' || c == '}') && --depth == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Puts an inline list or map written over several lines on its first line. */
+    private static List<Line> joinInline(List<Line> lines) {
+        List<Line> out = new ArrayList<>();
+        for (int i = 0; i < lines.size(); i++) {
+            Line first = lines.get(i);
+            String value = first.text;
+            while (value.startsWith("- ")) {
+                value = value.substring(2).trim();
+            }
+            int colon = findMappingColon(value);
+            if (colon > 0) {
+                value = value.substring(colon + 1).trim();
+            }
+            if (isInline(value) && !closes(value)) {
+                StringBuilder rest = new StringBuilder();
+                for (int j = i + 1; j < lines.size(); j++) {
+                    Line next = lines.get(j);
+                    boolean closing = next.text.startsWith("]") || next.text.startsWith("}");
+                    if (next.indent < first.indent || (next.indent == first.indent && !closing)) {
+                        break;
+                    }
+                    rest.append(' ').append(next.text);
+                    if (closes(value + rest)) {
+                        first = new Line(first.indent, first.text + rest);
+                        i = j;
+                        break;
+                    }
+                }
+            }
+            out.add(first);
+        }
+        return out;
     }
 
     private static String unquote(String s) {
@@ -270,22 +348,13 @@ public final class SimpleYamlParser {
             }
             out.add(new Line(indent, stripped.substring(indent).trim()));
         }
-        return out;
+        return joinInline(out);
     }
 
     private static String stripComment(String line) {
-        boolean inSingle = false;
-        boolean inDouble = false;
-        for (int i = 0; i < line.length(); i++) {
-            char c = line.charAt(i);
-            if (c == '\'' && !inDouble) {
-                inSingle = !inSingle;
-            } else if (c == '"' && !inSingle && (i == 0 || line.charAt(i - 1) != '\\')) {
-                inDouble = !inDouble;
-            } else if (!inSingle && !inDouble && c == '#') {
-                if (i == 0 || Character.isWhitespace(line.charAt(i - 1))) {
-                    return line.substring(0, i);
-                }
+        for (int i = 0; i < line.length(); i = quotedEnd(line, i) + 1) {
+            if (line.charAt(i) == '#' && (i == 0 || Character.isWhitespace(line.charAt(i - 1)))) {
+                return line.substring(0, i);
             }
         }
         return line;

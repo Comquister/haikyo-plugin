@@ -21,17 +21,14 @@ import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.Player;
 import dev.haikyo.api.PlayerSession;
-import dev.haikyo.api.TrustLevel;
 import dev.haikyo.core.i18n.Localization;
-import dev.haikyo.core.store.FlaggedListView;
-import dev.haikyo.core.store.RequiresHaikyoStore;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 import net.kyori.adventure.text.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
-import java.util.Optional;
 
 public final class HaikyoVelocityCommand implements SimpleCommand {
 
@@ -41,11 +38,10 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
         this.plugin = plugin;
     }
 
-    private static final List<String> SUBCOMMANDS = List.of("status", "pardon", "flagged", "reload");
+    private static final List<String> SUBCOMMANDS = List.of("status", "reload");
 
-    /** {@code flagged} reads the same list {@code pardon} edits, so it shares its permission. */
     private static String permissionOf(String sub) {
-        return "haikyo.command." + ("flagged".equals(sub) ? "pardon" : sub);
+        return "haikyo.command." + sub;
     }
 
     /**
@@ -95,70 +91,29 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
         }
         switch (sub) {
             case "status" -> {
-                if (!source.hasPermission("haikyo.command.status")) {
-                    send(source, locale, "command.no_permission");
-                    return;
-                }
-                TrustManager tm = plugin.trustManager();
-                var players = plugin.server().getAllPlayers();
-                long haikyo = 0;
-                long attested = 0;
-                long suspect = 0;
-                for (Player p : players) {
-                    Optional<PlayerSession> opt = tm.getPlayerSession(p.getUniqueId());
-                    if (opt.isPresent()) {
-                        if (opt.get().haikyoClient()) haikyo++;
-                        if (opt.get().trustLevel() == TrustLevel.ATTESTED) attested++;
-                        if (opt.get().trustLevel() == TrustLevel.SUSPECT) suspect++;
-                    }
-                }
+                HaikyoSessions sessions = plugin.sessions();
+                Collection<Player> players = plugin.server().getAllPlayers();
+                long haikyoCount = players.stream().filter(p -> sessions.isHaikyoClient(p.getUniqueId())).count();
                 send(source, locale, "command.status.header",
-                        players.size(), haikyo, attested, suspect, tm.effectiveRole().wireName());
+                        players.size(), haikyoCount, sessions.effectiveRole().wireName());
                 for (Player p : players) {
-                    PlayerSession s = tm.getPlayerSession(p.getUniqueId()).orElse(null);
-                    String client = (s != null && s.haikyoClient()) ? "Haikyo" : "Vanilla/Other";
-                    String ver = (s != null && !s.clientVersion().isEmpty()) ? s.clientVersion() : "-";
-                    String trust = s != null ? s.trustLevel().name() : TrustLevel.NONE.name();
-                    boolean sampled = s != null && s.sampledUnrelaxed();
-                    int sigs = s != null ? s.signals().size() : 0;
-                    send(source, locale, "command.status.line", p.getUsername(), client, ver, trust, sampled, sigs);
-                }
-            }
-            case "pardon" -> {
-                if (!source.hasPermission("haikyo.command.pardon")) {
-                    send(source, locale, "command.no_permission");
-                    return;
-                }
-                if (args.length < 2) {
-                    send(source, locale, "command.pardon.usage");
-                    return;
-                }
-                Optional<RequiresHaikyoStore.Entry> removed = plugin.trustManager().requiresStore().pardonByNameOrUuid(args[1]);
-                if (removed.isPresent()) {
-                    send(source, locale, "command.pardon.success", args[1]);
-                } else {
-                    send(source, locale, "command.pardon.not_found", args[1]);
-                }
-            }
-            case "flagged" -> {
-                Localization i18n = plugin.localization();
-                String prefix = i18n.getForLocale(locale, "prefix");
-                for (String line : FlaggedListView.lines(i18n, locale, plugin.trustManager().requiresStore(),
-                        args.length >= 2 ? args[1] : null)) {
-                    source.sendMessage(Component.text(prefix + line));
+                    PlayerSession s = sessions.getPlayerSession(p.getUniqueId()).orElse(null);
+                    boolean haikyo = s != null && s.haikyoClient();
+                    send(source, locale, "command.status.line",
+                            p.getUsername(),
+                            haikyo ? "Haikyo" : "Vanilla/Other",
+                            haikyo && !s.clientVersion().isEmpty() ? s.clientVersion() : "-",
+                            haikyo ? names(s.consentedScopes()) : "-",
+                            haikyo ? names(s.declinedScopes()) : "-");
                 }
             }
             case "reload" -> {
-                if (!source.hasPermission("haikyo.command.reload")) {
-                    send(source, locale, "command.no_permission");
-                    return;
-                }
                 plugin.reloadPluginConfig();
-                TrustManager tm = plugin.trustManager();
+                HaikyoSessions sessions = plugin.sessions();
                 send(source, locale, "command.reload.success",
-                        tm.effectiveRole().wireName(),
-                        tm.config().requireHaikyo(),
-                        tm.config().modRules().size());
+                        sessions.effectiveRole().wireName(),
+                        sessions.config().requireHaikyo(),
+                        sessions.config().modRulesConfig().base().size());
             }
             default -> sendUsage(source, locale, alias);
         }
@@ -178,20 +133,11 @@ public final class HaikyoVelocityCommand implements SimpleCommand {
             }
             return out;
         }
-        String sub = args[0].toLowerCase(Locale.ROOT);
-        if (args.length == 2 && ("pardon".equals(sub) || "flagged".equals(sub))
-                && source.hasPermission("haikyo.command.pardon")) {
-            String prefix = args[1].toLowerCase(Locale.ROOT);
-            List<String> out = new ArrayList<>();
-            for (RequiresHaikyoStore.Entry e : plugin.trustManager().requiresStore().all()) {
-                String label = e.playerName().isEmpty() ? e.playerId().toString() : e.playerName();
-                if (label.toLowerCase(Locale.ROOT).startsWith(prefix)) {
-                    out.add(label);
-                }
-            }
-            return out;
-        }
         return List.of();
+    }
+
+    private static String names(Collection<String> values) {
+        return values.isEmpty() ? "-" : String.join(",", values);
     }
 
     private String resolveLocale(CommandSource source) {

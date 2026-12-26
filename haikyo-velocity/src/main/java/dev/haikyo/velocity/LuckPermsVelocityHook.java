@@ -19,9 +19,8 @@ package dev.haikyo.velocity;
 
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
-import dev.haikyo.api.TrustLevel;
 import dev.haikyo.core.permissions.HaikyoContextData;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 import net.luckperms.api.LuckPerms;
 import net.luckperms.api.LuckPermsProvider;
 import net.luckperms.api.context.ContextCalculator;
@@ -49,12 +48,12 @@ public final class LuckPermsVelocityHook {
     private LuckPermsVelocityHook() {
     }
 
-    public static Handle tryRegister(ProxyServer server, TrustManager trustManager, Logger logger) {
+    public static Handle tryRegister(ProxyServer server, HaikyoSessions sessions, Logger logger) {
         if (!server.getPluginManager().isLoaded("luckperms")) {
             return null;
         }
         try {
-            return Registrar.register(server, trustManager);
+            return Registrar.register(server, sessions);
         } catch (Throwable t) {
             logger.debug("LuckPerms API unavailable on Velocity: {}", t.getMessage());
             return null;
@@ -62,9 +61,9 @@ public final class LuckPermsVelocityHook {
     }
 
     private static final class Registrar {
-        static Handle register(ProxyServer server, TrustManager trustManager) {
+        static Handle register(ProxyServer server, HaikyoSessions sessions) {
             LuckPerms lp = LuckPermsProvider.get();
-            CalculatorImpl calc = new CalculatorImpl(trustManager);
+            CalculatorImpl calc = new CalculatorImpl(sessions);
             lp.getContextManager().registerCalculator(calc);
             return new Handle() {
                 @Override
@@ -84,16 +83,16 @@ public final class LuckPermsVelocityHook {
     }
 
     private static final class CalculatorImpl implements ContextCalculator<Player> {
-        private final TrustManager trustManager;
+        private final HaikyoSessions sessions;
 
-        CalculatorImpl(TrustManager trustManager) {
-            this.trustManager = trustManager;
+        CalculatorImpl(HaikyoSessions sessions) {
+            this.sessions = sessions;
         }
 
         @Override
         public void calculate(Player target, ContextConsumer consumer) {
             Map<String, String> contexts = HaikyoContextData.contextsFor(
-                    trustManager.getPlayerSession(target.getUniqueId())
+                    sessions.getPlayerSession(target.getUniqueId())
             );
             for (Map.Entry<String, String> e : contexts.entrySet()) {
                 consumer.accept(e.getKey(), e.getValue());
@@ -105,11 +104,6 @@ public final class LuckPermsVelocityHook {
             ImmutableContextSet.Builder b = ImmutableContextSet.builder();
             b.add(HaikyoContextData.KEY_CLIENT, "true");
             b.add(HaikyoContextData.KEY_CLIENT, "false");
-            b.add(HaikyoContextData.KEY_ATTESTED, "true");
-            b.add(HaikyoContextData.KEY_ATTESTED, "false");
-            for (TrustLevel lvl : TrustLevel.values()) {
-                b.add(HaikyoContextData.KEY_TRUST, lvl.wireName());
-            }
             b.add(HaikyoContextData.KEY_CHANNEL, "stable");
             b.add(HaikyoContextData.KEY_CHANNEL, "release");
             b.add(HaikyoContextData.KEY_CHANNEL, "beta");

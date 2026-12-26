@@ -27,7 +27,7 @@ import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
 import de.maxhenkel.voicechat.api.events.PlayerConnectedEvent;
 import de.maxhenkel.voicechat.api.events.VoiceDistanceEvent;
 import dev.haikyo.core.config.HaikyoConfig;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 import org.bukkit.Bukkit;
 
 import java.util.UUID;
@@ -50,45 +50,45 @@ public final class SvcAdapter {
     private SvcAdapter() {
     }
 
-    public static Handle tryRegister(TrustManager trustManager, Logger logger) {
-        HaikyoConfig.VoiceConfig vcfg = trustManager.config().voice();
+    public static Handle tryRegister(HaikyoSessions sessions, Logger logger) {
+        HaikyoConfig.VoiceConfig vcfg = sessions.config().voice();
         if ("off".equalsIgnoreCase(vcfg.mode())) {
-            trustManager.voiceModeration().setSvcDetected(false);
+            sessions.voiceModeration().setSvcDetected(false);
             return null;
         }
         if (!Bukkit.getPluginManager().isPluginEnabled("voicechat")) {
-            trustManager.voiceModeration().setSvcDetected(false);
+            sessions.voiceModeration().setSvcDetected(false);
             return null;
         }
         try {
-            return Registrar.register(trustManager);
+            return Registrar.register(sessions);
         } catch (Throwable t) {
-            trustManager.voiceModeration().setSvcDetected(false);
+            sessions.voiceModeration().setSvcDetected(false);
             logger.fine("Simple Voice Chat API unavailable: " + t.getMessage());
             return null;
         }
     }
 
     private static final class Registrar {
-        static Handle register(TrustManager trustManager) {
+        static Handle register(HaikyoSessions sessions) {
             BukkitVoicechatService service = Bukkit.getServicesManager().load(BukkitVoicechatService.class);
             if (service == null) {
-                trustManager.voiceModeration().setSvcDetected(false);
+                sessions.voiceModeration().setSvcDetected(false);
                 return null;
             }
             AtomicBoolean active = new AtomicBoolean(true);
-            service.registerPlugin(new PluginImpl(trustManager, active));
-            trustManager.voiceModeration().setSvcDetected(true);
+            service.registerPlugin(new PluginImpl(sessions, active));
+            sessions.voiceModeration().setSvcDetected(true);
             return () -> active.set(false);
         }
     }
 
     private static final class PluginImpl implements VoicechatPlugin {
-        private final TrustManager trustManager;
+        private final HaikyoSessions sessions;
         private final AtomicBoolean active;
 
-        PluginImpl(TrustManager trustManager, AtomicBoolean active) {
-            this.trustManager = trustManager;
+        PluginImpl(HaikyoSessions sessions, AtomicBoolean active) {
+            this.sessions = sessions;
             this.active = active;
         }
 
@@ -114,8 +114,8 @@ public final class SvcAdapter {
             if (!active.get()) {
                 return;
             }
-            HaikyoConfig.VoiceConfig vcfg = trustManager.config().voice();
-            if ("off".equals(trustManager.voiceModeration().effectiveMode(vcfg))) {
+            HaikyoConfig.VoiceConfig vcfg = sessions.config().voice();
+            if ("off".equals(sessions.voiceModeration().effectiveMode(vcfg))) {
                 return;
             }
             boolean whispering = event.getPacket().isWhispering();
@@ -135,7 +135,7 @@ public final class SvcAdapter {
                 return;
             }
             UUID uuid = sender.getPlayer().getUuid();
-            if (trustManager.voiceModeration().isPlayerMuted(uuid)) {
+            if (sessions.voiceModeration().isPlayerMuted(uuid)) {
                 event.cancel();
             }
         }
@@ -144,7 +144,7 @@ public final class SvcAdapter {
             if (!active.get()) {
                 return;
             }
-            HaikyoConfig.VoiceConfig vcfg = trustManager.config().voice();
+            HaikyoConfig.VoiceConfig vcfg = sessions.config().voice();
             if (Boolean.FALSE.equals(vcfg.allowGroups())) {
                 event.cancel();
             }
@@ -159,8 +159,8 @@ public final class SvcAdapter {
                 return;
             }
             UUID uuid = conn.getPlayer().getUuid();
-            if (trustManager.isHaikyoClient(uuid)) {
-                trustManager.sendVoiceConfig(uuid);
+            if (sessions.isHaikyoClient(uuid)) {
+                sessions.sendVoiceConfig(uuid);
             }
         }
     }

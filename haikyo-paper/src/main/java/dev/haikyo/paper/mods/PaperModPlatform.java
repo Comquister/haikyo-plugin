@@ -20,7 +20,7 @@ package dev.haikyo.paper.mods;
 import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.mods.ModRule;
 import dev.haikyo.core.mods.endpoint.ModPlatform;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 import dev.haikyo.paper.compat.PlatformCompat;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -39,15 +39,15 @@ import java.util.logging.Logger;
  * events (join, move, teleport, world change) so LOD/map workers never touch entity state off-thread.
  */
 public final class PaperModPlatform implements ModPlatform {
-    private final TrustManager trustManager;
+    private final HaikyoSessions sessions;
     private final Supplier<Localization> localization;
     private final Logger logger;
     private final ConcurrentHashMap<UUID, double[]> positions = new ConcurrentHashMap<UUID, double[]>();
     private final ConcurrentHashMap<UUID, String[]> worlds = new ConcurrentHashMap<UUID, String[]>();
     private final ConcurrentHashMap<UUID, String> names = new ConcurrentHashMap<UUID, String>();
 
-    public PaperModPlatform(TrustManager trustManager, Supplier<Localization> localization, Logger logger) {
-        this.trustManager = trustManager;
+    public PaperModPlatform(HaikyoSessions sessions, Supplier<Localization> localization, Logger logger) {
+        this.sessions = sessions;
         this.localization = localization;
         this.logger = logger;
     }
@@ -99,7 +99,7 @@ public final class PaperModPlatform implements ModPlatform {
 
     @Override
     public Map<String, ModRule> rulesOf(UUID playerId) {
-        return trustManager.lastSentRules(playerId).orElseGet(() -> trustManager.effectiveRules(playerId));
+        return sessions.lastSentRules(playerId).orElseGet(() -> sessions.effectiveRules(playerId));
     }
 
     @Override
@@ -127,7 +127,7 @@ public final class PaperModPlatform implements ModPlatform {
 
     @Override
     public boolean send(UUID playerId, String modId, byte[] payload) {
-        return trustManager.sendToPlayer(playerId, modId, payload);
+        return sessions.sendToPlayer(playerId, modId, payload);
     }
 
     @Override

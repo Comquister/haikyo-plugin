@@ -26,7 +26,7 @@ import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
 import de.maxhenkel.voicechat.api.events.PlayerConnectedEvent;
 import de.maxhenkel.voicechat.api.events.VoiceDistanceEvent;
 import dev.haikyo.core.config.HaikyoConfig;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 
 import java.util.UUID;
 
@@ -44,9 +44,9 @@ public final class HaikyoFabricVoicePlugin implements VoicechatPlugin {
 
     @Override
     public void initialize(VoicechatApi api) {
-        TrustManager tm = HaikyoFabricMod.trustManager();
-        if (tm != null) {
-            tm.voiceModeration().setSvcDetected(true);
+        HaikyoSessions sessions = HaikyoFabricMod.currentSessions();
+        if (sessions != null) {
+            sessions.voiceModeration().setSvcDetected(true);
             HaikyoFabricMod.LOGGER.info("[Haikyo] Hooked into Simple Voice Chat on Fabric (Mode A active).");
         }
     }
@@ -60,12 +60,12 @@ public final class HaikyoFabricVoicePlugin implements VoicechatPlugin {
     }
 
     private void onVoiceDistance(VoiceDistanceEvent event) {
-        TrustManager tm = HaikyoFabricMod.trustManager();
-        if (tm == null) {
+        HaikyoSessions sessions = HaikyoFabricMod.currentSessions();
+        if (sessions == null) {
             return;
         }
-        HaikyoConfig.VoiceConfig vcfg = tm.config().voice();
-        if ("off".equals(tm.voiceModeration().effectiveMode(vcfg))) {
+        HaikyoConfig.VoiceConfig vcfg = sessions.config().voice();
+        if ("off".equals(sessions.voiceModeration().effectiveMode(vcfg))) {
             return;
         }
         boolean whispering = event.getPacket().isWhispering();
@@ -77,29 +77,29 @@ public final class HaikyoFabricVoicePlugin implements VoicechatPlugin {
     }
 
     private void onMicrophonePacket(MicrophonePacketEvent event) {
-        TrustManager tm = HaikyoFabricMod.trustManager();
-        if (tm == null) {
+        HaikyoSessions sessions = HaikyoFabricMod.currentSessions();
+        if (sessions == null) {
             return;
         }
         VoicechatConnection sender = event.getSenderConnection();
         if (sender == null || sender.getPlayer() == null) {
             return;
         }
-        if (tm.voiceModeration().isPlayerMuted(sender.getPlayer().getUuid())) {
+        if (sessions.voiceModeration().isPlayerMuted(sender.getPlayer().getUuid())) {
             event.cancel();
         }
     }
 
     private void onJoinGroup(JoinGroupEvent event) {
-        TrustManager tm = HaikyoFabricMod.trustManager();
-        if (tm != null && Boolean.FALSE.equals(tm.config().voice().allowGroups())) {
+        HaikyoSessions sessions = HaikyoFabricMod.currentSessions();
+        if (sessions != null && Boolean.FALSE.equals(sessions.config().voice().allowGroups())) {
             event.cancel();
         }
     }
 
     private void onPlayerConnected(PlayerConnectedEvent event) {
-        TrustManager tm = HaikyoFabricMod.trustManager();
-        if (tm == null) {
+        HaikyoSessions sessions = HaikyoFabricMod.currentSessions();
+        if (sessions == null) {
             return;
         }
         VoicechatConnection conn = event.getConnection();
@@ -107,8 +107,8 @@ public final class HaikyoFabricVoicePlugin implements VoicechatPlugin {
             return;
         }
         UUID uuid = conn.getPlayer().getUuid();
-        if (tm.isHaikyoClient(uuid)) {
-            tm.sendVoiceConfig(uuid);
+        if (sessions.isHaikyoClient(uuid)) {
+            sessions.sendVoiceConfig(uuid);
         }
     }
 }

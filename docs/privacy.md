@@ -1,45 +1,53 @@
 # Privacy & Data Protection Notice (LGPD / GDPR)
 
-This document explains what data the **Haikyo Server Plugin / Mod** processes and what server owners should disclose to their players under applicable privacy laws such as **LGPD (Brazil)** and **GDPR (EU/EEA)**.
+What the **Haikyo Server Plugin / Mod** processes, and what server owners should tell their players under privacy laws such as **LGPD (Brazil)** and **GDPR (EU/EEA)**.
 
-## Player Consent & Transparency First
+## The player decides
 
-The Haikyo Client never sends attestation tokens, integrity reports, mod state lists, environment info, HWID, screenshots, or gameplay input telemetry (`haikyo:ac`) before the player explicitly accepts the server's requested scopes on the first-join consent screen.
+The Haikyo Client sends none of the data below before the player accepts it on the consent screen. The server cannot skip that screen.
 
-- Consent is scoped per server or proxy identity (`server-id`).
-- If a server adds new consent scopes later, the client re-prompts the player.
-- Players may decline and disconnect at any time.
-- **Mandatory HUD Notification**: Whenever an administrator executes `/haikyo screenshot <player>` (or requests sensitive data), the Haikyo Client displays an un-disableable HUD banner notifying the player (e.g. *"An admin requested an in-game screenshot"*).
+- The screen lists what the server asks for: `version`, `game`, `environment`, `libraries`, `screenshot`. The player accepts or declines the whole list.
+- The answer is saved per network. On a standalone server it is valid for the address the player connected to plus the `server-id`. On a proxy and the servers behind it, it is valid for the connected address, so one answer covers the whole network.
+- A new scope on a server that was already accepted opens the screen again, only with what is missing.
+- The player can revoke an answer in the Haikyo menu at any time.
+- With `require-consent: true`, declining means leaving the server. The screen says so.
+- Every screenshot shows a notice on the player's screen, and the server cannot turn it off. The other queries show one the first time each kind is asked in a connection.
 
-## Data Processed by This Plugin
+## Data processed by this plugin
 
-| Data | Purpose | Persistence & Retention |
-|---|---|---|
-| Player UUID, client version, release channel | Protocol handshake & attestation verification | In-memory session only (cleared on disconnect) |
-| Signed Ed25519 attestation token & nonce | Verifying official client build authenticity | Verified in-memory; tokens are not stored on disk |
-| Active Haikyo mod list & declared parameters | Auditing compliance with server `mods.rules` | In-memory session only |
-| Integrity signals & trust level (`NONE`/`ATTESTED`/`SUSPECT`) | Determining anticheat check relaxation | In-memory session only |
-| Gameplay input ticks (`haikyo:ac`: WASD, jump, sneak, sprint, attack, use, look deltas) | Corroborating anticheat movement/combat flags | Rolling ~10-second in-memory ring buffer only — **never written to disk**, and **never captures typed chat or text keys** |
-| Salted per-server HWID (`/haikyo hwid`, `/haikyo info`) | Anti-alt / ban-evasion checks | Derived client-side with a per-server salt (`SHA-256`). Different servers receive different hashes; the attestation service never sees it. Displayed to the requesting admin only. |
-| In-game screenshots (`/haikyo screenshot`) | Visual verification of game rendering only (no desktop/OS overlays) | Stored temporarily under `screens/<128-bit-token>.jpg` (or owner's `upload` endpoint) and **automatically deleted after `ttl-seconds` (default 1 hour)**; expired links return HTTP `404`. |
-| `audit.log` (timestamp, admin actor, target UUID/name, action) | Accountability for admin tool usage | Stored locally in `audit.log` (**never includes image bytes**); entries older than `audit-retention-days` (default 30 days) are automatically pruned. |
-| `requires-haikyo.json` (UUID, username, reason, timestamp, actor) | Requiring previously flagged accounts to join with attested Haikyo | Stored locally until removed via `/haikyo pardon`. |
-| Voice moderation state (`haikyo:voice`) | Enforcing mute/force-mute and distance overrides with Simple Voice Chat | In-memory only (cleared on disconnect). **Zero audio recording by default.** |
+| Data | Scope | Purpose | Kept |
+|---|---|---|---|
+| Player UUID, release channel, consent answers | none | Handshake | In memory, until the player leaves |
+| Client version | `version` or `game` | Status and support | In memory, until the player leaves |
+| Minecraft version, language, FPS, modules, options, key binds, resource packs, shader (`/haikyo info`) | `game` | Support and server rules | Shown to whoever asked. Not stored |
+| System, CPU, RAM, GPU, storage type, display (`/haikyo info`) | `environment` | Support | Shown to whoever asked. Not stored |
+| Hardware id (`/haikyo hwid`) | `environment` | Hint about accounts on similar PCs | Shown to whoever asked. Not stored |
+| Libraries loaded in the game: name, version, SHA-256, signature, signer, location type (`/haikyo dlls`) | `libraries` | Finding what is loaded in the game | File in `libraries/`, deleted after `audit-retention-days` (30 days by default) |
+| One frame of the game (`/haikyo screenshot`) | `screenshot` | Checking what the game shows | File in `screens/`, or your `upload` endpoint. The plugin deletes its file after `ttl-seconds` (1 hour by default) |
+| `audit.log`: time, who asked, about whom, which query | none | Accountability of staff | Lines are deleted after `audit-retention-days`. Never has the answer |
+| Voice moderation state | none | Mute and range with Simple Voice Chat | In memory. No audio is recorded |
 
-## What This Plugin Does NOT Collect
+Other plugins on your server can ask through the API. They follow the same consent and the same `audit.log`, but what they do with the answer is up to them.
 
-- No typed text, chat keystrokes, or OS-level keylogging.
-- No desktop screenshots outside the game's own framebuffer.
-- No scanning of other running processes or unrelated files on the player's device.
-- No audio recording by default.
-- No global ban list or third-party telemetry sharing.
+About the hardware id: the client makes it from the PC parts, the address the player typed and your salt. Two servers cannot get the same one. It has no serial number, machine name or user name, and it does not identify a person: PCs with the same parts share it.
 
-## Responsibilities of Server Owners
+## What this plugin does not collect
 
-As the server operator, you are the **data controller** for any player data stored on your server (including `requires-haikyo.json`, `audit.log`, and temporary screenshots):
+- No typed text or keystrokes.
+- No picture of the desktop or of another window.
+- No other processes, and no files or folders of the player. Library paths are never sent.
+- No accounts, tokens, saved addresses or server lists.
+- No audio.
+- No global ban list and no telemetry to third parties.
 
-1. Inform players in your server rules / privacy policy about which `consent-scopes` your server requests (especially `inputs`, `environment`, and `screenshot`).
-2. Keep `admin.screenshot.ttl-seconds` and `admin.audit-retention-days` as short as operationally reasonable.
-3. Protect `link.shared-secret`, `admin.screenshot.upload.auth-header`, and restrict `haikyo.admin.*` permissions to trusted staff.
-4. Use HTTPS (via reverse proxy or TLS endpoint) when enabling `admin.screenshot.builtin.public-url` or `upload`.
-5. Honor player data access and deletion requests (e.g. `/haikyo pardon <player>` and log rotation).
+## Responsibilities of server owners
+
+You are the **data controller** for what is stored on your server (`audit.log`, `libraries/` and `screens/`):
+
+1. Tell players in your rules or privacy policy which `consent-scopes` you ask for and why.
+2. Ask only for what you use. Take the rest out of `consent-scopes`.
+3. Keep `admin.screenshot.ttl-seconds` and `admin.audit-retention-days` short.
+4. Protect `admin.screenshot.upload.auth-header`, and give `haikyo.admin.*` only to trusted staff.
+5. Use HTTPS when you enable `admin.screenshot.builtin.public-url` or `upload`.
+6. Answer access and deletion requests from players.
+7. Do not punish a player on this data alone. It comes from the client, and a modified client can lie.

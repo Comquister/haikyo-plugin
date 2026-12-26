@@ -20,11 +20,6 @@ package dev.haikyo.core;
 import dev.haikyo.core.admin.AuditLogger;
 import dev.haikyo.core.admin.ScreenshotDeliveryService;
 import dev.haikyo.core.config.HaikyoConfig;
-import dev.haikyo.core.protocol.HaikyoChannels;
-import dev.haikyo.core.protocol.ProtocolMessages;
-import dev.haikyo.core.protocol.WireFrame;
-import dev.haikyo.core.store.RequiresHaikyoStore;
-import dev.haikyo.core.trust.TrustManager;
 import dev.haikyo.core.voice.VoiceModerationManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -33,7 +28,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -41,7 +35,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -146,52 +139,6 @@ class AdminAndVoiceCoreTest {
             assertEquals(404, expiredResp.statusCode());
             assertFalse(Files.exists(screens.resolve(res.token() + ".jpg")));
         }
-    }
-
-    @Test
-    void fragmentedScreenshotAndSpoofRejectionThroughTrustManager(@TempDir Path tmp) {
-        MutableClock clock = new MutableClock(Instant.ofEpochSecond(1_800_000_000L));
-        HaikyoConfig cfg = HaikyoConfig.loadDefault();
-        TrustManager tm = new TrustManager(
-                cfg, TrustManager.ServerRole.STANDALONE, "0.1.0",
-                new RequiresHaikyoStore(tmp.resolve("requires-haikyo.json")),
-                (p, c, d) -> true, null, null, clock, () -> 0.5
-        );
-
-        UUID victim = UUID.randomUUID();
-        UUID spoofer = UUID.randomUUID();
-        tm.onPlayerJoin(victim, "Victim");
-        tm.onPlayerJoin(spoofer, "Spoofer");
-        byte[] ack = WireFrame.encodeUnfragmented(
-                HaikyoChannels.PKT_CONTROL_HELLO_ACK,
-                "{\"protocol_version\":1,\"client_version\":\"v1\",\"channel\":\"release\",\"channels\":{\"control\":1,\"admin\":1},\"mod_channels\":[],\"consented_scopes\":[\"version\",\"screenshot\"]}"
-                        .getBytes(StandardCharsets.UTF_8)
-        );
-        tm.handleClientMessage(victim, HaikyoChannels.CONTROL, ack);
-        tm.handleClientMessage(spoofer, HaikyoChannels.CONTROL, ack);
-
-        AtomicReference<ProtocolMessages.AdminScreenshotResponse> received = new AtomicReference<>();
-        String reqId = tm.sendAdminScreenshotRequest(victim, "Victim", "ModAlice", received::set).orElseThrow();
-
-        // Spoofer tries to answer victim's request_id -> MUST be ignored!
-        byte[] spoofBody = new ProtocolMessages.AdminScreenshotResponse(reqId, 0, "", 10, 10, "image/jpeg", new byte[]{1, 2}).encodeBinary();
-        tm.handleClientMessage(spoofer, HaikyoChannels.ADMIN, WireFrame.encodeUnfragmented(HaikyoChannels.PKT_ADMIN_SCREENSHOT_RESPONSE, spoofBody));
-        assertNull(received.get(), "Spoofed response from different player must be ignored");
-
-        // Victim responds with a 70 KB screenshot fragmented across 3 C2S chunks (<= 32,767 B each)
-        byte[] bigJpeg = new byte[70_000];
-        for (int i = 0; i < bigJpeg.length; i++) {
-            bigJpeg[i] = (byte) (i * 31 + 7);
-        }
-        byte[] realBody = new ProtocolMessages.AdminScreenshotResponse(reqId, 0, "", 1280, 720, "image/jpeg", bigJpeg).encodeBinary();
-        List<byte[]> chunks = WireFrame.encodeForWire(HaikyoChannels.PKT_ADMIN_SCREENSHOT_RESPONSE, realBody, HaikyoChannels.MAX_C2S_WIRE_BYTES, 55);
-        assertEquals(3, chunks.size());
-        for (byte[] chunk : chunks) {
-            tm.handleClientMessage(victim, HaikyoChannels.ADMIN, chunk);
-        }
-        assertNotNull(received.get());
-        assertArrayEquals(bigJpeg, received.get().imageBytes());
-        assertEquals(1280, received.get().width());
     }
 
     @Test

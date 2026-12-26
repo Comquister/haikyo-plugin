@@ -4,14 +4,12 @@
 
 | Command | Permission (Paper/Folia) | Default / Fabric Level | Description |
 |---|---|---|---|
-| `/haikyo status [player]` | `haikyo.command.status` | `op` / level 2 | Displays connected players' Haikyo status, client version, trust level (`NONE` / `ATTESTED` / `SUSPECT`), sampling flag, and signal count. |
-| `/haikyo info <player>` | `haikyo.admin.info` | `op` / level 2 | Requests client build, OS/CPU/GPU/RAM/display, average FPS, salted HWID, active mods, and guard signals. Logged in `audit.log`. |
-| `/haikyo hwid <player>` | `haikyo.admin.info` | `op` / level 2 | Requests the player's salted per-server SHA-256 HWID. Logged in `audit.log`. |
-| `/haikyo screenshot <player>` | `haikyo.admin.screenshot` | `op` / level 2 | Requests the next rendered in-game frame (game-only, mandatory HUD notice to player) delivered privately to the requesting admin via temporary link or file. Logged in `audit.log` (no image). |
+| `/haikyo status [player]` | `haikyo.command.status` | `op` / level 2 | Who uses Haikyo, client version, and what each player allowed or declined. With a player: also the available queries and the modules blocked at runtime. |
+| `/haikyo info <player>` | `haikyo.admin.info` | `op` / level 2 | Asks the client for game info (version, modules, packs, shader) and PC parts. Scopes `game` and `environment`. |
+| `/haikyo dlls <player>` | `haikyo.admin.dlls` | `op` / level 2 | Asks for the libraries loaded in the game. Chat shows a summary; the full list is saved in `libraries/` in the plugin folder. Scope `libraries`, Windows only. |
+| `/haikyo hwid <player>` | `haikyo.admin.hwid` | `op` / level 2 | Asks for the hardware id made for this server. Scope `environment`. It is not a person: PCs with the same parts share it. |
+| `/haikyo screenshot <player>` | `haikyo.admin.screenshot` | `op` / level 2 | Asks for one frame of the game. The player sees a notice. The image goes only to whoever asked, as a link or file. Scope `screenshot`. |
 | `/haikyo voice <mute\|unmute\|forcemute> <player> [seconds] [reason]` | `haikyo.admin.voice` | `op` / level 2 | Moderates a player's Simple Voice Chat audio (cancels mic packets server-side and pushes `haikyo:voice` state to the Haikyo client). Logged in `audit.log`. |
-| `/haikyo pardon <player\|uuid>` | `haikyo.command.pardon` | `op` / level 2 | Removes a player from `requires-haikyo.json` so they are no longer individually required to join with Haikyo. |
-| `/haikyo flagged [player\|uuid]` | `haikyo.command.pardon` | `op` / level 2 | Lists `requires-haikyo.json` newest first (who, when in server time, source, reason), or every recorded field of one entry (server, client version, trust level, signals, anticheat check...). On Velocity: `/haikyoproxy flagged`. |
-| `/haikyo suspect <player> [reason]` | `haikyo.command.suspect` | `op` / level 2 | Marks an online player as `SUSPECT` (disabling relaxed anticheat checks) and adds them to `requires-haikyo.json` if `promote-suspect-to-require` is enabled. |
 | `/haikyo reload` | `haikyo.command.reload` | `op` / level 2 | Reloads `config.yml`, localization overrides, mod rules, screenshot delivery settings, and pushes refreshed rules/voice config to online Haikyo clients. |
 | `/haikyo rules <player>` | `haikyo.command.rules` | `op` / level 2 | Shows the player's effective mod rules (base + world + tiers + fair_play). |
 | `/haikyo lod <pregen <world> <radius> \| purge <world> \| status <world> \| cancel <world>>` | `haikyo.command.lod` | `op` / (Paper only) | Pre-generates (already generated chunks only), inspects, cancels or deletes the server LOD cache. |
@@ -20,6 +18,8 @@
 | `/haikyo map <marker\|area> <remove <id> \| list>` | `haikyo.command.map` | `op` / (Paper only) | Removes (any owner) or lists markers/areas. |
 | `/haikyo map accept <id>` | none | everyone | Target of the chat **[Add]** button: sends the shared waypoint to your client. |
 | `/haikyo replay optout` | `haikyo.replay.optout` | `true` / everyone | Toggles appearing anonymized in other players' replays (persisted). |
+
+Every query is written to `audit.log` with who asked, including queries made by other plugins. The answer is not.
 
 ### Mods v2 permissions
 
@@ -43,6 +43,30 @@ nodes, `haikyo.replay.optout` is granted to everyone and tier nodes are never gr
 
 | Command | Permission | Description |
 |---|---|---|
-| `/haikyoproxy status` | `haikyo.command.status` | Displays proxy-wide Haikyo session status across all connected players. |
-| `/haikyoproxy pardon <player\|uuid>` | `haikyo.command.pardon` | Removes a player from the proxy's `requires-haikyo.json`. |
-| `/haikyoproxy reload` | `haikyo.command.reload` | Reloads proxy `config.yml` and attestation keys/revocations. |
+| `/haikyoproxy status` | `haikyo.command.status` | Haikyo status of the players on the proxy. |
+| `/haikyoproxy reload` | `haikyo.command.reload` | Reloads the proxy's `config.yml`. |
+
+Queries run on the servers behind the proxy, not on the proxy.
+
+## PumpkinMC (`/haikyo`)
+
+| Command | Permission | Description |
+|---|---|---|
+| `/haikyo status [player]` | `haikyo-pumpkin:haikyo.command.status` | Who uses Haikyo, client version, what each player allowed or declined, and the available queries. |
+| `/haikyo info <player>` | `haikyo-pumpkin:haikyo.admin.info` | Asks for game info and PC parts. Scopes `game` and `environment`; if the player allowed only one, you get that half. |
+| `/haikyo dlls <player>` | `haikyo-pumpkin:haikyo.admin.dlls` | Asks for the libraries loaded in the game. The console shows all of them; chat shows a summary and the ones outside the system and game folders or without a valid signature. Scope `libraries`, Windows only. |
+| `/haikyo hwid <player>` | `haikyo-pumpkin:haikyo.admin.hwid` | Asks for the hardware id made for this server. Scope `environment`. |
+| `/haikyo screenshot <player>` | `haikyo-pumpkin:haikyo.admin.screenshot` | Asks for one frame of the game. Saved only as a file on the server. Scope `screenshot`. |
+
+- Every `/haikyo` command also needs `haikyo-pumpkin:haikyo.admin`. All these permissions default to op level 2.
+- A player who is given `haikyo-pumpkin:haikyo.admin` gets every command. To take one away, set its own permission to `false`. Giving only a command's permission, without `haikyo.admin`, is not enough.
+- LuckPerms does not exist on Pumpkin. Use op levels, or another Pumpkin plugin that sets permissions.
+- `info` and `hwid` use the same query, and the client answers it once every 5 seconds. `/haikyo hwid` right after `/haikyo info` asks you to try again in a few seconds.
+- Queries sent to the client are written to `audit.log`. The answer is not.
+
+## Changed in 0.7
+
+- `/haikyo suspect`, `/haikyo pardon` and `/haikyo flagged` are gone, and so are `haikyo.command.suspect` and `haikyo.command.pardon`.
+- `/haikyo hwid` has its own permission, `haikyo.admin.hwid`. Staff who only have `haikyo.admin.info` need it to keep using the command.
+- `/haikyo info` no longer shows the hardware id.
+- The LuckPerms contexts `haikyo-attested` and `haikyo-trust` are gone. `haikyo-channel` appears once the player allows `version` or `game`.

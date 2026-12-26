@@ -17,10 +17,7 @@
  */
 package dev.haikyo.core.protocol;
 
-import dev.haikyo.api.TrustLevel;
-import dev.haikyo.core.crypto.HaikyoLinkCodec;
 import dev.haikyo.core.mods.ModRule;
-import dev.haikyo.core.util.Hex;
 import dev.haikyo.core.util.Java8Compat;
 import dev.haikyo.core.util.JsonCodec;
 
@@ -28,34 +25,14 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 
 /**
- * Typed encoders and decoders for all locked v1 {@code haikyo:*} message bodies.
+ * Typed encoders and decoders of the {@code haikyo:*} message bodies (docs/protocol.md).
  */
 public final class ProtocolMessages {
-    private static final byte[] AC_HMAC_PREFIX = "haikyo-ac-v1\n".getBytes(StandardCharsets.UTF_8);
-
-    // haikyo:ac input flags (gameplay inputs only — never typed chat/text keys)
-    public static final int FLAG_FWD = 1 << 0;
-    public static final int FLAG_BACK = 1 << 1;
-    public static final int FLAG_LEFT = 1 << 2;
-    public static final int FLAG_RIGHT = 1 << 3;
-    public static final int FLAG_JUMP = 1 << 4;
-    public static final int FLAG_SNEAK = 1 << 5;
-    public static final int FLAG_SPRINT = 1 << 6;
-    public static final int FLAG_ATTACK = 1 << 7;
-    public static final int FLAG_USE = 1 << 8;
-    public static final int FLAG_ON_GROUND = 1 << 9;
-
-    public static final int AC_MAX_SAMPLES = 20;
-
     private ProtocolMessages() {
     }
 
@@ -65,6 +42,7 @@ public final class ProtocolMessages {
         private final String serverId;
         private final String pluginVersion;
         private final boolean requireHaikyo;
+        private final boolean requireConsent;
         private final Map<String, Integer> channels;
         private final List<String> modChannels;
         private final List<String> consentScopes;
@@ -76,6 +54,7 @@ public final class ProtocolMessages {
                 String serverId,
                 String pluginVersion,
                 boolean requireHaikyo,
+                boolean requireConsent,
                 Map<String, Integer> channels,
                 List<String> modChannels,
                 List<String> consentScopes,
@@ -86,6 +65,7 @@ public final class ProtocolMessages {
             this.serverId = serverId;
             this.pluginVersion = pluginVersion;
             this.requireHaikyo = requireHaikyo;
+            this.requireConsent = requireConsent;
             this.channels = channels;
             this.modChannels = modChannels;
             this.consentScopes = consentScopes;
@@ -97,6 +77,7 @@ public final class ProtocolMessages {
         public String serverId() { return serverId; }
         public String pluginVersion() { return pluginVersion; }
         public boolean requireHaikyo() { return requireHaikyo; }
+        public boolean requireConsent() { return requireConsent; }
         public Map<String, Integer> channels() { return channels; }
         public List<String> modChannels() { return modChannels; }
         public List<String> consentScopes() { return consentScopes; }
@@ -109,6 +90,7 @@ public final class ProtocolMessages {
             m.put("server_id", serverId);
             m.put("plugin_version", pluginVersion);
             m.put("require_haikyo", requireHaikyo);
+            m.put("require_consent", requireConsent);
             m.put("channels", channels);
             m.put("mod_channels", modChannels);
             m.put("consent_scopes", consentScopes);
@@ -124,12 +106,14 @@ public final class ProtocolMessages {
                     ch.put(e.getKey(), ((Number) e.getValue()).intValue());
                 }
             }
+            boolean requireHaikyo = JsonCodec.asBoolean(m, "require_haikyo", false);
             return new Hello(
                     JsonCodec.asInt(m, "protocol_version", HaikyoChannels.PROTOCOL_VERSION),
                     JsonCodec.asString(m, "server_role", "standalone"),
                     JsonCodec.asString(m, "server_id", ""),
                     JsonCodec.asString(m, "plugin_version", ""),
-                    JsonCodec.asBoolean(m, "require_haikyo", false),
+                    requireHaikyo,
+                    JsonCodec.asBoolean(m, "require_consent", requireHaikyo),
                     ch,
                     JsonCodec.asStringList(m, "mod_channels"),
                     JsonCodec.asStringList(m, "consent_scopes"),
@@ -145,6 +129,8 @@ public final class ProtocolMessages {
         private final Map<String, Integer> channels;
         private final List<String> modChannels;
         private final List<String> consentedScopes;
+        private final List<String> declinedScopes;
+        private final List<String> queries;
 
         public HelloAck(
                 int protocolVersion,
@@ -152,7 +138,9 @@ public final class ProtocolMessages {
                 String channel,
                 Map<String, Integer> channels,
                 List<String> modChannels,
-                List<String> consentedScopes
+                List<String> consentedScopes,
+                List<String> declinedScopes,
+                List<String> queries
         ) {
             this.protocolVersion = protocolVersion;
             this.clientVersion = clientVersion;
@@ -160,6 +148,8 @@ public final class ProtocolMessages {
             this.channels = channels;
             this.modChannels = modChannels;
             this.consentedScopes = consentedScopes;
+            this.declinedScopes = declinedScopes;
+            this.queries = queries;
         }
 
         public int protocolVersion() { return protocolVersion; }
@@ -168,6 +158,9 @@ public final class ProtocolMessages {
         public Map<String, Integer> channels() { return channels; }
         public List<String> modChannels() { return modChannels; }
         public List<String> consentedScopes() { return consentedScopes; }
+        public List<String> declinedScopes() { return declinedScopes; }
+        /** Queries the client answers right now; {@code null} when an old client did not send the field. */
+        public List<String> queries() { return queries; }
 
         public byte[] encodeJson() {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -177,6 +170,10 @@ public final class ProtocolMessages {
             m.put("channels", channels);
             m.put("mod_channels", modChannels);
             m.put("consented_scopes", consentedScopes);
+            m.put("declined_scopes", declinedScopes);
+            if (queries != null) {
+                m.put("queries", queries);
+            }
             return JsonCodec.stringify(m).getBytes(StandardCharsets.UTF_8);
         }
 
@@ -194,244 +191,9 @@ public final class ProtocolMessages {
                     JsonCodec.asString(m, "channel", ""),
                     ch,
                     JsonCodec.asStringList(m, "mod_channels"),
-                    JsonCodec.asStringList(m, "consented_scopes")
-            );
-        }
-    }
-
-    public static final class AttestChallenge {
-        private final String nonceHex;
-        private final String serverAddress;
-        private final String sessionKeyHex;
-        private final int reportIntervalMinSeconds;
-        private final int reportIntervalMaxSeconds;
-
-        public AttestChallenge(
-                String nonceHex,
-                String serverAddress,
-                String sessionKeyHex,
-                int reportIntervalMinSeconds,
-                int reportIntervalMaxSeconds
-        ) {
-            this.nonceHex = nonceHex;
-            this.serverAddress = serverAddress;
-            this.sessionKeyHex = sessionKeyHex;
-            this.reportIntervalMinSeconds = reportIntervalMinSeconds;
-            this.reportIntervalMaxSeconds = reportIntervalMaxSeconds;
-        }
-
-        public String nonceHex() { return nonceHex; }
-        public String serverAddress() { return serverAddress; }
-        public String sessionKeyHex() { return sessionKeyHex; }
-        public int reportIntervalMinSeconds() { return reportIntervalMinSeconds; }
-        public int reportIntervalMaxSeconds() { return reportIntervalMaxSeconds; }
-
-        public byte[] encodeJson() {
-            Map<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("nonce", nonceHex);
-            m.put("server_address", serverAddress);
-            m.put("session_key", sessionKeyHex);
-            m.put("report_interval_min_s", reportIntervalMinSeconds);
-            m.put("report_interval_max_s", reportIntervalMaxSeconds);
-            return JsonCodec.stringify(m).getBytes(StandardCharsets.UTF_8);
-        }
-
-        public static AttestChallenge decodeJson(byte[] body) {
-            Map<String, Object> m = JsonCodec.parseObject(new String(body, StandardCharsets.UTF_8));
-            return new AttestChallenge(
-                    JsonCodec.asString(m, "nonce", ""),
-                    JsonCodec.asString(m, "server_address", ""),
-                    JsonCodec.asString(m, "session_key", ""),
-                    JsonCodec.asInt(m, "report_interval_min_s", 15),
-                    JsonCodec.asInt(m, "report_interval_max_s", 45)
-            );
-        }
-    }
-
-    public static final class AttestResponse {
-        private final String tokenBase64;
-        private final String error;
-
-        public AttestResponse(String tokenBase64, String error) {
-            this.tokenBase64 = tokenBase64;
-            this.error = error;
-        }
-
-        public String tokenBase64() { return tokenBase64; }
-        public String error() { return error; }
-
-        public byte[] encodeJson() {
-            Map<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("token", tokenBase64);
-            m.put("error", error);
-            return JsonCodec.stringify(m).getBytes(StandardCharsets.UTF_8);
-        }
-
-        public static AttestResponse decodeJson(byte[] body) {
-            Map<String, Object> m = JsonCodec.parseObject(new String(body, StandardCharsets.UTF_8));
-            return new AttestResponse(
-                    JsonCodec.asNullableString(m, "token"),
-                    JsonCodec.asNullableString(m, "error")
-            );
-        }
-    }
-
-    public static final class AttestResult {
-        private final boolean accepted;
-        private final TrustLevel trustLevel;
-        private final String reason;
-
-        public AttestResult(boolean accepted, TrustLevel trustLevel, String reason) {
-            this.accepted = accepted;
-            this.trustLevel = trustLevel;
-            this.reason = reason;
-        }
-
-        public boolean accepted() { return accepted; }
-        public TrustLevel trustLevel() { return trustLevel; }
-        public String reason() { return reason; }
-
-        public byte[] encodeJson() {
-            Map<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("accepted", accepted);
-            m.put("trust_level", trustLevel.wireName());
-            m.put("reason", reason);
-            return JsonCodec.stringify(m).getBytes(StandardCharsets.UTF_8);
-        }
-
-        public static AttestResult decodeJson(byte[] body) {
-            Map<String, Object> m = JsonCodec.parseObject(new String(body, StandardCharsets.UTF_8));
-            return new AttestResult(
-                    JsonCodec.asBoolean(m, "accepted", false),
-                    TrustLevel.fromWireName(JsonCodec.asString(m, "trust_level", "none")),
-                    JsonCodec.asNullableString(m, "reason")
-            );
-        }
-    }
-
-    public static final class ReportedModState {
-        private final boolean enabled;
-        private final Map<String, Object> params;
-
-        public ReportedModState(boolean enabled, Map<String, Object> params) {
-            this.enabled = enabled;
-            this.params = params == null
-                    ? Collections.<String, Object>emptyMap()
-                    : Collections.unmodifiableMap(new LinkedHashMap<String, Object>(params));
-        }
-
-        public boolean enabled() { return enabled; }
-        public Map<String, Object> params() { return params; }
-    }
-
-    public static final class IntegrityReport {
-        private final long seq;
-        private final long timestamp;
-        private final Map<String, ReportedModState> mods;
-        private final boolean agentControl;
-        private final List<String> signals;
-        private final String hmacHex;
-
-        public IntegrityReport(
-                long seq,
-                long timestamp,
-                Map<String, ReportedModState> mods,
-                boolean agentControl,
-                List<String> signals,
-                String hmacHex
-        ) {
-            this.seq = seq;
-            this.timestamp = timestamp;
-            this.mods = mods;
-            this.agentControl = agentControl;
-            this.signals = signals;
-            this.hmacHex = hmacHex;
-        }
-
-        public long seq() { return seq; }
-        public long timestamp() { return timestamp; }
-        public Map<String, ReportedModState> mods() { return mods; }
-        public boolean agentControl() { return agentControl; }
-        public List<String> signals() { return signals; }
-        public String hmacHex() { return hmacHex; }
-
-        public String canonicalSigningInput() {
-            TreeMap<String, ReportedModState> sortedMods = new TreeMap<String, ReportedModState>(mods);
-            StringBuilder modsCanon = new StringBuilder();
-            boolean firstMod = true;
-            for (Map.Entry<String, ReportedModState> e : sortedMods.entrySet()) {
-                if (!firstMod) {
-                    modsCanon.append(',');
-                }
-                firstMod = false;
-                modsCanon.append(e.getKey()).append('=').append(e.getValue().enabled() ? '1' : '0');
-                Map<String, Object> p = e.getValue().params();
-                if (!p.isEmpty()) {
-                    modsCanon.append(':');
-                    TreeMap<String, Object> sortedParams = new TreeMap<String, Object>(p);
-                    boolean firstParam = true;
-                    for (Map.Entry<String, Object> pe : sortedParams.entrySet()) {
-                        if (!firstParam) {
-                            modsCanon.append(';');
-                        }
-                        firstParam = false;
-                        modsCanon.append(pe.getKey()).append('=').append(JsonCodec.formatCanonicalScalar(pe.getValue()));
-                    }
-                }
-            }
-
-            List<String> sortedSignals = new ArrayList<String>(signals);
-            Collections.sort(sortedSignals);
-            String signalsCanon = String.join(",", sortedSignals);
-
-            return "haikyo-report-v1\n"
-                    + seq + "\n"
-                    + timestamp + "\n"
-                    + (agentControl ? "1" : "0") + "\n"
-                    + modsCanon + "\n"
-                    + signalsCanon;
-        }
-
-        public String computeHmacHex(byte[] sessionKey) {
-            byte[] input = canonicalSigningInput().getBytes(StandardCharsets.UTF_8);
-            return Hex.encode(HaikyoLinkCodec.hmacSha256(sessionKey, input));
-        }
-
-        public boolean verifyHmac(byte[] sessionKey) {
-            if (sessionKey == null || sessionKey.length != 32 || hmacHex == null || hmacHex.length() != 64) {
-                return false;
-            }
-            try {
-                byte[] provided = Hex.decode(hmacHex);
-                byte[] expected = HaikyoLinkCodec.hmacSha256(
-                        sessionKey,
-                        canonicalSigningInput().getBytes(StandardCharsets.UTF_8)
-                );
-                return Hex.constantTimeEquals(provided, expected);
-            } catch (IllegalArgumentException e) {
-                return false;
-            }
-        }
-
-        public static IntegrityReport decodeJson(byte[] body) {
-            Map<String, Object> m = JsonCodec.parseObject(new String(body, StandardCharsets.UTF_8));
-            Map<String, ReportedModState> mods = new LinkedHashMap<String, ReportedModState>();
-            for (Map.Entry<String, Object> e : JsonCodec.asObject(m, "mods").entrySet()) {
-                if (e.getValue() instanceof Map<?, ?>) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> modObj = (Map<String, Object>) e.getValue();
-                    boolean enabled = JsonCodec.asBoolean(modObj, "enabled", false);
-                    Map<String, Object> params = JsonCodec.asObject(modObj, "params");
-                    mods.put(e.getKey(), new ReportedModState(enabled, params));
-                }
-            }
-            return new IntegrityReport(
-                    JsonCodec.asLong(m, "seq", 0L),
-                    JsonCodec.asLong(m, "timestamp", 0L),
-                    mods,
-                    JsonCodec.asBoolean(m, "agent_control", false),
-                    JsonCodec.asStringList(m, "signals"),
-                    JsonCodec.asString(m, "hmac", "")
+                    JsonCodec.asStringList(m, "consented_scopes"),
+                    JsonCodec.asStringList(m, "declined_scopes"),
+                    m.get("queries") instanceof List<?> ? JsonCodec.asStringList(m, "queries") : null
             );
         }
     }
@@ -478,109 +240,6 @@ public final class ProtocolMessages {
                 }
             }
             return new ModsRulesMessage(rules);
-        }
-    }
-
-    public static final class AcInputSample {
-        private final int flags;
-        private final float yawDelta;
-        private final float pitchDelta;
-
-        public AcInputSample(int flags, float yawDelta, float pitchDelta) {
-            this.flags = flags;
-            this.yawDelta = yawDelta;
-            this.pitchDelta = pitchDelta;
-        }
-
-        public int flags() { return flags; }
-        public float yawDelta() { return yawDelta; }
-        public float pitchDelta() { return pitchDelta; }
-
-        public boolean hasFlag(int bit) {
-            return (flags & bit) != 0;
-        }
-    }
-
-    public static final class AcInputsPacket {
-        private final long seq;
-        private final long tick;
-        private final List<AcInputSample> samples;
-        private final byte[] hmac;
-
-        public AcInputsPacket(long seq, long tick, List<AcInputSample> samples, byte[] hmac) {
-            this.seq = seq;
-            this.tick = tick;
-            this.samples = samples;
-            this.hmac = hmac;
-        }
-
-        public long seq() { return seq; }
-        public long tick() { return tick; }
-        public List<AcInputSample> samples() { return samples; }
-        public byte[] hmac() { return hmac; }
-
-        public static byte[] encode(long seq, long tick, List<AcInputSample> samples, byte[] sessionKey) {
-            if (samples == null || samples.isEmpty() || samples.size() > AC_MAX_SAMPLES) {
-                throw new IllegalArgumentException("ac_inputs sample count must be in 1..20");
-            }
-            int bodyNoHmacLen = 4 + 8 + 1 + samples.size() * 12;
-            ByteBuffer buf = ByteBuffer.allocate(bodyNoHmacLen + 32).order(ByteOrder.BIG_ENDIAN);
-            buf.putInt((int) seq);
-            buf.putLong(tick);
-            buf.put((byte) samples.size());
-            for (AcInputSample s : samples) {
-                buf.putShort((short) (s.flags() & 0xFFFF));
-                buf.putShort((short) 0);
-                buf.putFloat(s.yawDelta());
-                buf.putFloat(s.pitchDelta());
-            }
-            byte[] noHmac = Arrays.copyOf(buf.array(), bodyNoHmacLen);
-            byte[] hmac = computeAcHmac(sessionKey, noHmac);
-            buf.put(hmac);
-            return buf.array();
-        }
-
-        public static AcInputsPacket decodeAndVerify(byte[] body, byte[] sessionKey) {
-            if (sessionKey == null || sessionKey.length != 32) {
-                throw new IllegalArgumentException("Missing session key for haikyo:ac verification");
-            }
-            if (body == null || body.length < 4 + 8 + 1 + 12 + 32) {
-                throw new IllegalArgumentException("ac_inputs packet too short");
-            }
-            ByteBuffer buf = ByteBuffer.wrap(body).order(ByteOrder.BIG_ENDIAN);
-            long seq = Integer.toUnsignedLong(buf.getInt());
-            long tick = buf.getLong();
-            int count = Byte.toUnsignedInt(buf.get());
-            if (count < 1 || count > AC_MAX_SAMPLES) {
-                throw new IllegalArgumentException("Invalid ac_inputs sample count: " + count);
-            }
-            int expectedLen = 4 + 8 + 1 + count * 12 + 32;
-            if (body.length != expectedLen) {
-                throw new IllegalArgumentException("ac_inputs length mismatch: " + body.length + " != " + expectedLen);
-            }
-            int noHmacLen = body.length - 32;
-            byte[] noHmac = Arrays.copyOfRange(body, 0, noHmacLen);
-            byte[] receivedHmac = Arrays.copyOfRange(body, noHmacLen, body.length);
-            byte[] expectedHmac = computeAcHmac(sessionKey, noHmac);
-            if (!Hex.constantTimeEquals(receivedHmac, expectedHmac)) {
-                throw new SecurityException("ac_inputs HMAC-SHA256 mismatch");
-            }
-            List<AcInputSample> samples = new ArrayList<AcInputSample>(count);
-            for (int i = 0; i < count; i++) {
-                int flags = Short.toUnsignedInt(buf.getShort());
-                buf.getShort();
-                float yawDelta = buf.getFloat();
-                float pitchDelta = buf.getFloat();
-                samples.add(new AcInputSample(flags, yawDelta, pitchDelta));
-            }
-            return new AcInputsPacket(seq, tick, Java8Compat.copyOfList(samples), receivedHmac);
-        }
-
-        private static byte[] computeAcHmac(byte[] sessionKey, byte[] bodyWithoutHmac) {
-            byte[] macInput = new byte[AC_HMAC_PREFIX.length + bodyWithoutHmac.length];
-            System.arraycopy(AC_HMAC_PREFIX, 0, macInput, 0, AC_HMAC_PREFIX.length);
-            System.arraycopy(bodyWithoutHmac, 0, macInput, AC_HMAC_PREFIX.length, bodyWithoutHmac.length);
-            return HaikyoLinkCodec.hmacSha256(sessionKey, macInput);
         }
     }
 
@@ -659,150 +318,50 @@ public final class ProtocolMessages {
         }
     }
 
-    public static final class AdminInfoResponse {
-        private final String requestId;
-        private final String error;
-        private final String version;
-        private final String channel;
-        private final String exeSha256;
-        private final String os;
-        private final String cpu;
-        private final String gpu;
-        private final long ramMb;
-        private final String display;
-        private final String language;
-        private final int avgFps;
-        private final String hwid;
-        private final boolean agentControl;
-        private final List<String> mods;
-        private final List<String> signals;
+    /** Reply to {@code game}, {@code system}, {@code libraries} and any kind the client does not know. */
+    public static final class QueryResponse {
+        public static final String STATUS_OK = "ok";
+        public static final String STATUS_CONSENT_DECLINED = "consent_declined";
+        public static final String STATUS_RATE_LIMITED = "rate_limited";
+        public static final String STATUS_UNSUPPORTED = "unsupported";
+        public static final String STATUS_FAILED = "failed";
 
-        public AdminInfoResponse(
-                String requestId,
-                String error,
-                String version,
-                String channel,
-                String exeSha256,
-                String os,
-                String cpu,
-                String gpu,
-                long ramMb,
-                String display,
-                String language,
-                int avgFps,
-                String hwid,
-                boolean agentControl,
-                List<String> mods,
-                List<String> signals
-        ) {
+        private final String requestId;
+        private final String kind;
+        private final String status;
+        private final Map<String, Object> data;
+
+        public QueryResponse(String requestId, String kind, String status, Map<String, Object> data) {
             this.requestId = requestId;
-            this.error = error;
-            this.version = version;
-            this.channel = channel;
-            this.exeSha256 = exeSha256;
-            this.os = os;
-            this.cpu = cpu;
-            this.gpu = gpu;
-            this.ramMb = ramMb;
-            this.display = display;
-            this.language = language;
-            this.avgFps = avgFps;
-            this.hwid = hwid;
-            this.agentControl = agentControl;
-            this.mods = mods;
-            this.signals = signals;
+            this.kind = kind;
+            this.status = status;
+            this.data = data;
         }
 
         public String requestId() { return requestId; }
-        public String error() { return error; }
-        public String version() { return version; }
-        public String channel() { return channel; }
-        public String exeSha256() { return exeSha256; }
-        public String os() { return os; }
-        public String cpu() { return cpu; }
-        public String gpu() { return gpu; }
-        public long ramMb() { return ramMb; }
-        public String display() { return display; }
-        public String language() { return language; }
-        public int avgFps() { return avgFps; }
-        public String hwid() { return hwid; }
-        public boolean agentControl() { return agentControl; }
-        public List<String> mods() { return mods; }
-        public List<String> signals() { return signals; }
+        public String kind() { return kind; }
+        public String status() { return status; }
+        /** Unchecked client data, or {@code null} when the client sent none. */
+        public Map<String, Object> data() { return data; }
 
         public byte[] encodeJson() {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("request_id", requestId);
-            m.put("error", error);
-            m.put("version", version);
-            m.put("channel", channel);
-            m.put("exe_sha256", exeSha256);
-            m.put("os", os);
-            m.put("cpu", cpu);
-            m.put("gpu", gpu);
-            m.put("ram_mb", ramMb);
-            m.put("display", display);
-            m.put("language", language);
-            m.put("avg_fps", avgFps);
-            m.put("hwid", hwid);
-            m.put("agent_control", agentControl);
-            m.put("mods", mods);
-            m.put("signals", signals);
+            m.put("kind", kind);
+            m.put("status", status);
+            if (data != null) {
+                m.put("data", data);
+            }
             return JsonCodec.stringify(m).getBytes(StandardCharsets.UTF_8);
         }
 
-        public static AdminInfoResponse decodeJson(byte[] body) {
+        public static QueryResponse decodeJson(byte[] body) {
             Map<String, Object> m = JsonCodec.parseObject(new String(body, StandardCharsets.UTF_8));
-            return new AdminInfoResponse(
+            return new QueryResponse(
                     JsonCodec.asString(m, "request_id", ""),
-                    JsonCodec.asNullableString(m, "error"),
-                    JsonCodec.asString(m, "version", ""),
-                    JsonCodec.asString(m, "channel", ""),
-                    JsonCodec.asString(m, "exe_sha256", ""),
-                    JsonCodec.asString(m, "os", ""),
-                    JsonCodec.asString(m, "cpu", ""),
-                    JsonCodec.asString(m, "gpu", ""),
-                    JsonCodec.asLong(m, "ram_mb", 0L),
-                    JsonCodec.asString(m, "display", ""),
-                    JsonCodec.asString(m, "language", ""),
-                    JsonCodec.asInt(m, "avg_fps", 0),
-                    JsonCodec.asString(m, "hwid", ""),
-                    JsonCodec.asBoolean(m, "agent_control", false),
-                    JsonCodec.asStringList(m, "mods"),
-                    JsonCodec.asStringList(m, "signals")
-            );
-        }
-    }
-
-    public static final class AdminHwidResponse {
-        private final String requestId;
-        private final String error;
-        private final String hwid;
-
-        public AdminHwidResponse(String requestId, String error, String hwid) {
-            this.requestId = requestId;
-            this.error = error;
-            this.hwid = hwid;
-        }
-
-        public String requestId() { return requestId; }
-        public String error() { return error; }
-        public String hwid() { return hwid; }
-
-        public byte[] encodeJson() {
-            Map<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("request_id", requestId);
-            m.put("error", error);
-            m.put("hwid", hwid);
-            return JsonCodec.stringify(m).getBytes(StandardCharsets.UTF_8);
-        }
-
-        public static AdminHwidResponse decodeJson(byte[] body) {
-            Map<String, Object> m = JsonCodec.parseObject(new String(body, StandardCharsets.UTF_8));
-            return new AdminHwidResponse(
-                    JsonCodec.asString(m, "request_id", ""),
-                    JsonCodec.asNullableString(m, "error"),
-                    JsonCodec.asString(m, "hwid", "")
+                    JsonCodec.asString(m, "kind", ""),
+                    JsonCodec.asString(m, "status", ""),
+                    m.get("data") instanceof Map<?, ?> ? JsonCodec.asObject(m, "data") : null
             );
         }
     }

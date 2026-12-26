@@ -43,50 +43,110 @@ class ConfigUpdaterTest {
     }
 
     @Test
-    void addsMissingKeysAndKeepsOwnerValuesAndComments() throws Exception {
+    void migratesA05Config() throws Exception {
         String legacy = resource("/legacy-config-v0.5.yml");
         String defaults = resource("/config.yml");
-
         ConfigUpdater.Result res = ConfigUpdater.update(legacy, defaults);
         assertTrue(res.changed());
         String out = res.text();
+        Map<String, Object> parsed = SimpleYamlParser.parse(out);
 
-        // New option lands right after its earlier sibling, with its comment.
-        assertTrue(res.added().contains("anticheat.always-check-suspect"), res.added().toString());
-        int promote = out.indexOf("  promote-suspect-to-require: true");
-        int always = out.indexOf("  always-check-suspect: true");
-        int block = out.indexOf("  block-suspect: false");
-        assertTrue(promote >= 0 && always > promote && block > always, out);
+        // What the plugin no longer reads is gone, and the log says so.
+        assertEquals(List.of("server-address", "attestation", "link", "anticheat", "consent-scopes [integrity, mods, inputs]"),
+                res.removed());
+        for (String gone : List.of("server-address", "attestation", "link", "anticheat", "attestation-timeout-seconds")) {
+            assertFalse(parsed.containsKey(gone), gone);
+        }
+        assertFalse(out.matches("(?is).*(attest|anticheat|shared-secret|integrity|suspect).*"), out);
+        assertFalse(out.contains("\n\n\n"), "no holes where the sections were");
 
-        // Whole missing sections and nested keys come in too.
-        assertTrue(res.added().contains("admin"), res.added().toString());
-        assertTrue(res.added().contains("mods.map"), res.added().toString());
-        assertTrue(res.added().contains("mods.jei.max_enchant_level"), res.added().toString());
+        // The owner's values stay.
+        HaikyoConfig cfg = HaikyoConfig.fromYaml(out);
+        assertEquals("legacy-test", cfg.serverId());
+        assertEquals("https://example.invalid/download", cfg.downloadUrl());
+        assertEquals(15, cfg.handshakeTimeoutSeconds());
+        assertEquals(List.of("version"), cfg.consentScopes(), "nothing new is asked without the owner");
+        assertFalse(cfg.requireConsent());
 
-        // Owner values, comments and free-form tables are untouched.
-        assertTrue(out.contains("  # My own note about relaxation.\n  enable-relaxation: true"), out);
-        assertTrue(out.contains("shared-secret: \"not-a-real-secret\""));
-        assertTrue(out.contains("server-id: \"legacy-test\""));
+        // New keys come in with their comments, next to their siblings.
+        assertTrue(res.added().containsAll(List.of("require-consent", "admin", "mods.map", "mods.jei.max_enchant_level")),
+                res.added().toString());
+        assertTrue(out.indexOf("require-haikyo: false") < out.indexOf("# Kick Haikyo players who decline")
+                && out.indexOf("require-consent: false") < out.indexOf("handshake-timeout-seconds: 15"), out);
         assertTrue(out.contains("    info: []\n    #  - item: minecraft:diamond\n    #    lines: [\"Sold at /shop for $100\"]\n"), out);
         assertEquals(out.indexOf("#  - item: minecraft:diamond"), out.lastIndexOf("#  - item: minecraft:diamond"),
                 "info's sample comment must not be copied in front of recipes");
         assertTrue(out.contains("    recipes: []\n    #  - id: \"srv:legendary_sword\""), out);
-        Map<String, Object> parsed = SimpleYamlParser.parse(out);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> checks = (Map<String, Object>) ((Map<String, Object>) parsed.get("anticheat")).get("checks");
-        assertFalse(checks.containsKey("vulcan"), "owner removed vulcan; must not come back");
-        assertFalse(res.added().stream().anyMatch(p -> p.startsWith("anticheat.checks.")));
-        assertFalse(res.added().stream().anyMatch(p -> p.startsWith("mods.rules.")));
-
-        HaikyoConfig cfg = HaikyoConfig.fromYaml(out);
-        assertTrue(cfg.promoteSuspectToRequire());
-        assertTrue(cfg.alwaysCheckSuspect());
-        assertEquals("legacy-test", cfg.serverId());
+        assertFalse(res.added().stream().anyMatch(k -> k.startsWith("mods.rules.")));
 
         // Running again changes nothing.
         ConfigUpdater.Result again = ConfigUpdater.update(out, defaults);
-        assertFalse(again.changed(), again.added().toString());
+        assertFalse(again.changed(), again.summary());
         assertEquals(out, again.text());
+    }
+
+    @Test
+    void migrationKeepsEverythingElseTheOwnerWrote() throws Exception {
+        String defaults = resource("/config.yml");
+        String old = String.join("\n",
+                "language: pt_br",
+                "# Require ALL players to join using an attested Haikyo Client.",
+                "# When false, vanilla and non-Haikyo clients play normally with full anticheat checks,",
+                "# while players listed in requires-haikyo.json still require attested Haikyo.",
+                "require-haikyo: true",
+                "# we have slow players",
+                "attestation-timeout-seconds: 40   # was 15",
+                "consent-scopes: [version, \"integrity\", environment, screenshot]  # ask little",
+                "# my key",
+                "attestation:",
+                "  public-keys: {}",
+                "mods:",
+                "  # nobody zooms here",
+                "  rules:",
+                "    zoom: { action: block }",
+                "permissions:",
+                "  on-haikyo: [a.b]",
+                "  on-attested:",
+                "    - c.d",
+                "");
+        ConfigUpdater.Result res = ConfigUpdater.update(old, defaults);
+        String out = res.text();
+        assertEquals(List.of("attestation", "permissions.on-attested", "consent-scopes [integrity]"), res.removed());
+        assertTrue(out.contains("# we have slow players\nhandshake-timeout-seconds: 40   # was 15"), out);
+        assertTrue(out.contains("consent-scopes: [version, environment, screenshot]  # ask little"), out);
+        assertTrue(out.contains("  # nobody zooms here\n  rules:\n    zoom: { action: block }"), out);
+        assertTrue(out.contains("on-haikyo: [a.b]"), out);
+        assertFalse(out.contains("c.d"), out);
+        assertTrue(out.contains("# Kick players whose client does not answer the Haikyo handshake."), "shipped comment is refreshed");
+        assertFalse(out.contains("attested"), out);
+
+        // Absent require-consent followed require-haikyo, so the new line says true.
+        HaikyoConfig cfg = HaikyoConfig.fromYaml(out);
+        assertTrue(cfg.requireHaikyo());
+        assertTrue(cfg.requireConsent());
+        assertEquals(40, cfg.handshakeTimeoutSeconds());
+        assertEquals(List.of("a.b"), cfg.permissions().onHaikyo());
+        assertFalse(ConfigUpdater.update(out, defaults).changed());
+    }
+
+    @Test
+    void migrationCanLeaveNoScopeAtAll() throws Exception {
+        String defaults = resource("/config.yml");
+        for (String scopes : List.of("consent-scopes:\n  - integrity\n  - gameplay_inputs\n",
+                "consent-scopes:\n- integrity\n- inputs\n", "consent-scopes: [mods, inputs]\n")) {
+            String out = ConfigUpdater.update("language: en_us\n" + scopes + "voice:\n  mode: off\n", defaults).text();
+            assertTrue(out.contains("consent-scopes: []\n"), out);
+            assertTrue(HaikyoConfig.fromYaml(out).consentScopes().isEmpty(), "still asks for nothing");
+            assertEquals("off", HaikyoConfig.fromYaml(out).voice().mode());
+        }
+    }
+
+    @Test
+    void handshakeTimeoutAlreadyRenamedWins() throws Exception {
+        String out = ConfigUpdater.update("attestation-timeout-seconds: 40\nhandshake-timeout-seconds: 9\n",
+                resource("/config.yml")).text();
+        assertEquals(9, HaikyoConfig.fromYaml(out).handshakeTimeoutSeconds());
+        assertFalse(out.contains("attestation-timeout-seconds"));
     }
 
     @Test
@@ -103,15 +163,16 @@ class ConfigUpdaterTest {
     void updateFileWritesBackupAndKeepsExplicitFalse(@TempDir Path tmp) throws Exception {
         Path cfg = tmp.resolve("config.yml");
         String legacy = resource("/legacy-config-v0.5.yml")
-                .replace("  promote-suspect-to-require: true",
-                        "  promote-suspect-to-require: true\n  always-check-suspect: false");
-        Files.write(cfg, legacy.getBytes(StandardCharsets.UTF_8));
+                .replace("require-haikyo: false", "require-haikyo: true\nrequire-consent: false");
+        Files.writeString(cfg, legacy);
 
-        List<String> added = ConfigUpdater.updateFile(cfg);
-        assertFalse(added.isEmpty());
-        assertFalse(added.contains("anticheat.always-check-suspect"));
-        assertEquals(legacy, new String(Files.readAllBytes(tmp.resolve("config.yml.bak")), StandardCharsets.UTF_8));
-        assertFalse(HaikyoConfig.loadFromFile(cfg).alwaysCheckSuspect());
-        assertTrue(ConfigUpdater.updateFile(cfg).isEmpty());
+        ConfigUpdater.Result res = ConfigUpdater.updateFile(cfg);
+        assertTrue(res.changed());
+        assertFalse(res.added().contains("require-consent"));
+        assertTrue(res.summary().contains("removed: server-address, attestation"), res.summary());
+        assertEquals(legacy, Files.readString(tmp.resolve("config.yml.bak")));
+        assertFalse(HaikyoConfig.loadFromFile(cfg).requireConsent());
+        assertFalse(ConfigUpdater.updateFile(cfg).changed());
+        assertFalse(ConfigUpdater.updateFile(tmp.resolve("missing.yml")).changed());
     }
 }

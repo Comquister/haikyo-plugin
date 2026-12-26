@@ -23,7 +23,6 @@ import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
-import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyPingEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
@@ -33,16 +32,15 @@ import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
-import com.velocitypowered.api.proxy.ServerConnection;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import dev.haikyo.api.HaikyoApiProvider;
+import dev.haikyo.core.config.ConfigUpdater;
 import dev.haikyo.core.config.HaikyoConfig;
-import dev.haikyo.core.crypto.HaikyoLinkCodec;
+import dev.haikyo.core.i18n.KickMessages;
 import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.protocol.HaikyoChannels;
-import dev.haikyo.core.protocol.WireFrame;
-import dev.haikyo.core.store.RequiresHaikyoStore;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
+import dev.haikyo.core.session.ServerRole;
 import net.kyori.adventure.text.Component;
 import org.slf4j.Logger;
 
@@ -55,24 +53,18 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Velocity 4.x proxy plugin implementing the Haikyo {@code proxy} role:
- * <ul>
- *   <li>Handles {@code haikyo:control} ({@code hello}/{@code hello_ack}) and {@code haikyo:attest}
- *       (attestation, consent union, {@code require-haikyo}, integrity reports).</li>
- *   <li>Blocks client-sourced {@code haikyo:link} frames and forwards HMAC-SHA256 signed
- *       {@code haikyo:link} sessions to backend servers on connect / server switch and on backend
- *       {@code 0x02} {@code link_request}.</li>
- *   <li>Leaves {@code haikyo:mods}, {@code haikyo:mod/*}, and {@code haikyo:ac} unregistered so
- *       Velocity forwards them transparently between client and backend.</li>
- * </ul>
+ * Velocity 4.x proxy plugin, the Haikyo {@code proxy} role: its own {@code hello}, {@code require-haikyo}
+ * and {@code require-consent} at the door, the ping marker and the LuckPerms contexts.
+ *
+ * <p>Only {@code haikyo:control} is registered, and {@link ControlRelay} lets it through both ways, so a
+ * backend with the plugin does its own handshake. Every other {@code haikyo:*} channel passes untouched.</p>
  */
 @Plugin(
         id = "haikyo",
         name = "Haikyo",
-        version = "0.1.0-SNAPSHOT",
+        version = HaikyoVelocityPlugin.VERSION,
         url = "https://haikyo.conquister.net",
         description = "Velocity proxy integration for the Haikyo Minecraft Client",
         authors = {"Haikyo Project Contributors"},
@@ -80,16 +72,16 @@ import java.util.concurrent.ThreadLocalRandom;
 )
 public final class HaikyoVelocityPlugin {
 
-    private static final MinecraftChannelIdentifier CONTROL_ID = MinecraftChannelIdentifier.from(HaikyoChannels.CONTROL);
-    private static final MinecraftChannelIdentifier ATTEST_ID = MinecraftChannelIdentifier.from(HaikyoChannels.ATTEST);
-    private static final MinecraftChannelIdentifier LINK_ID = MinecraftChannelIdentifier.from(HaikyoChannels.LINK);
+    /** Same as {@code haikyoVersion} in gradle.properties; the annotation needs a constant. */
+    static final String VERSION = "0.7.0";
 
     private final ProxyServer server;
     private final Logger logger;
     private final Path dataDirectory;
 
     private volatile Localization localization;
-    private TrustManager trustManager;
+    private HaikyoSessions sessions;
+    private ControlRelay controlRelay;
     private LuckPermsVelocityHook.Handle luckPermsHandle;
 
     @Inject
@@ -105,47 +97,32 @@ public final class HaikyoVelocityPlugin {
         HaikyoConfig cfg = loadConfigFromDisk();
         this.localization = Localization.loadDefault(cfg.language(), dataDirectory.resolve("lang"));
 
-        RequiresHaikyoStore store = new RequiresHaikyoStore(dataDirectory.resolve("requires-haikyo.json"));
-        try {
-            store.load();
-        } catch (IOException e) {
-            logger.warn("Failed to load requires-haikyo.json: {}", e.getMessage());
-        }
-
-        this.trustManager = new TrustManager(
+        this.sessions = new HaikyoSessions(
                 cfg,
-                TrustManager.ServerRole.PROXY,
-                "0.1.0-SNAPSHOT",
-                store,
+                ServerRole.PROXY,
+                VERSION,
                 this::sendToPlayer,
                 this::kickPlayerLocalized,
-                (ch, reg) -> { },
-                Clock.systemUTC(),
-                () -> ThreadLocalRandom.current().nextDouble()
+                null,
+                Clock.systemUTC()
         );
+        this.controlRelay = new ControlRelay((playerId, frame) ->
+                sessions.handleClientMessage(playerId, HaikyoChannels.CONTROL, frame));
 
-        // Whenever trust level changes on the proxy (e.g. ATTESTED or SUSPECT), push updated haikyo:link & refresh LuckPerms contexts
-        trustManager.addTrustChangeListener(ev -> {
-            server.getPlayer(ev.playerId()).ifPresent(this::pushLinkToCurrentBackend);
-            if (luckPermsHandle != null) {
-                luckPermsHandle.signalPlayerUpdate(ev.playerId());
-            }
-        });
-        trustManager.addHandshakeListener(playerId -> {
+        sessions.addHandshakeListener(playerId -> {
             if (luckPermsHandle != null) {
                 luckPermsHandle.signalPlayerUpdate(playerId);
             }
         });
 
-        this.luckPermsHandle = LuckPermsVelocityHook.tryRegister(server, trustManager, logger);
+        this.luckPermsHandle = LuckPermsVelocityHook.tryRegister(server, sessions, logger);
         if (this.luckPermsHandle != null) {
             logger.info("Hooked into LuckPerms context calculator on Velocity.");
         }
 
-        HaikyoApiProvider.register(trustManager);
+        HaikyoApiProvider.register(sessions);
 
-        // Register ONLY proxy-owned channels; leave haikyo:mods, haikyo:mod/*, haikyo:ac forwarded to backend
-        server.getChannelRegistrar().register(CONTROL_ID, ATTEST_ID, LINK_ID);
+        server.getChannelRegistrar().register(ControlRelay.CONTROL);
 
         CommandMeta meta = server.getCommandManager()
                 .metaBuilder("haikyoproxy")
@@ -154,13 +131,6 @@ public final class HaikyoVelocityPlugin {
                 .build();
         server.getCommandManager().register(meta, new HaikyoVelocityCommand(this));
 
-        server.getScheduler().buildTask(this, () -> trustManager.checkReportTimeouts())
-                .repeat(Duration.ofSeconds(10))
-                .schedule();
-
-        if (cfg.linkSharedSecret() == null || cfg.linkSharedSecret().isBlank()) {
-            logger.warn("link.shared-secret is empty on Velocity proxy; backend servers will not receive signed haikyo:link sessions.");
-        }
         logger.info("Haikyo Velocity proxy enabled (require-haikyo={})", cfg.requireHaikyo());
     }
 
@@ -170,14 +140,14 @@ public final class HaikyoVelocityPlugin {
             luckPermsHandle.close();
             luckPermsHandle = null;
         }
-        if (trustManager != null) {
-            HaikyoApiProvider.unregister(trustManager);
+        if (sessions != null) {
+            HaikyoApiProvider.unregister(sessions);
         }
     }
 
     @Subscribe
     public void onProxyPing(ProxyPingEvent event) {
-        if (trustManager == null) {
+        if (sessions == null) {
             return;
         }
         ServerPing ping = event.getPing();
@@ -185,7 +155,7 @@ public final class HaikyoVelocityPlugin {
         if (current == null) {
             current = Component.empty();
         }
-        Component marker = Component.empty().insertion(trustManager.encodePingInsertion());
+        Component marker = Component.empty().insertion(sessions.encodePingInsertion());
         event.setPing(ping.asBuilder().description(current.append(marker)).build());
     }
 
@@ -193,102 +163,40 @@ public final class HaikyoVelocityPlugin {
     public void onPostLogin(PostLoginEvent event) {
         Player player = event.getPlayer();
         UUID playerId = player.getUniqueId();
-        trustManager.onPlayerJoin(playerId, player.getUsername());
-        Optional<String> blocked = trustManager.checkJoinBlocked(playerId);
-        if (blocked.isPresent()) {
-            kickPlayerLocalized(playerId, "kick.suspect_blocked", blocked.get());
-            return;
-        }
-
+        sessions.onPlayerJoin(playerId, player.getUsername());
         // Delay hello briefly so client finishes channel negotiation
         server.getScheduler().buildTask(this, () -> {
             if (player.isActive()) {
-                trustManager.sendHello(playerId);
+                sessions.sendHello(playerId);
             }
         }).delay(Duration.ofMillis(250)).schedule();
 
-        long timeoutSec = Math.max(3L, trustManager.config().attestationTimeoutSeconds());
+        long timeoutMillis = sessions.config().handshakeTimeoutSeconds() * 1000L + 500L;
         server.getScheduler().buildTask(this, () -> {
             if (!player.isActive()) {
                 return;
             }
-            Optional<String> kickKey = trustManager.checkAttestationTimeout(playerId);
-            kickKey.ifPresent(key -> kickPlayerLocalized(playerId, key, ""));
-        }).delay(Duration.ofSeconds(timeoutSec)).schedule();
-    }
-
-    @Subscribe
-    public void onServerPostConnect(ServerPostConnectEvent event) {
-        Player player = event.getPlayer();
-        pushLinkToCurrentBackend(player);
+            sessions.checkHandshakeTimeout(playerId)
+                    .ifPresent(key -> kickPlayerLocalized(playerId, key, ""));
+        }).delay(Duration.ofMillis(timeoutMillis)).schedule();
     }
 
     @Subscribe
     public void onDisconnect(DisconnectEvent event) {
-        trustManager.onPlayerQuit(event.getPlayer().getUniqueId());
+        sessions.onPlayerQuit(event.getPlayer().getUniqueId());
     }
 
     @Subscribe
     public void onPluginMessage(PluginMessageEvent event) {
-        var id = event.getIdentifier();
-
-        // Client -> Proxy
-        if (event.getSource() instanceof Player player) {
-            if (LINK_ID.equals(id)) {
-                // CRITICAL SECURITY RULE: Never forward client-sourced haikyo:link to backends!
-                event.setResult(PluginMessageEvent.ForwardResult.handled());
-                return;
-            }
-            if (CONTROL_ID.equals(id) || ATTEST_ID.equals(id)) {
-                event.setResult(PluginMessageEvent.ForwardResult.handled());
-                trustManager.handleClientMessage(player.getUniqueId(), id.getId(), event.getData());
-            }
-            return;
-        }
-
-        // Backend -> Proxy
-        if (event.getSource() instanceof ServerConnection backendConn && LINK_ID.equals(id)) {
-            event.setResult(PluginMessageEvent.ForwardResult.handled());
-            WireFrame.DecodeResult decoded = WireFrame.decode(event.getData(), HaikyoChannels.MAX_S2C_WIRE_BYTES);
-            if (decoded instanceof WireFrame.DecodeOk ok && !ok.frame().fragmented()) {
-                int pktType = ok.frame().packetType();
-                if (pktType == HaikyoChannels.PKT_LINK_REQUEST) {
-                    try {
-                        UUID requestedUuid = HaikyoLinkCodec.decodeLinkRequest(ok.frame().payload());
-                        if (requestedUuid.equals(backendConn.getPlayer().getUniqueId())) {
-                            trustManager.buildSignedLinkFrame(requestedUuid)
-                                    .ifPresent(frame -> backendConn.sendPluginMessage(LINK_ID, frame));
-                        }
-                    } catch (IllegalArgumentException ignored) {
-                    }
-                } else if (pktType == HaikyoChannels.PKT_LINK_REQUIRE_SYNC) {
-                    if (!trustManager.config().linkAcceptBackendRequiresSync()) {
-                        return;
-                    }
-                    HaikyoLinkCodec.RequireSyncDecodeResult res = trustManager.handleIncomingRequireSync(event.getData());
-                    if (res.valid()) {
-                        HaikyoLinkCodec.RequireSync sync = res.sync();
-                        logger.info("Synced backend requires-haikyo {} for {} ({}) from {}: {}",
-                                sync.require() ? "REQUIRE" : "PARDON",
-                                sync.playerName().isEmpty() ? sync.playerUuid() : sync.playerName(),
-                                sync.playerUuid(),
-                                backendConn.getServerInfo().getName(),
-                                sync.reason());
-                    } else {
-                        logger.warn("Rejected backend haikyo:link 0x03 from {}: {} ({})",
-                                backendConn.getServerInfo().getName(), res.failureCode(), res.detail());
-                    }
-                }
-            }
-        }
+        controlRelay.onPluginMessage(event);
     }
 
     public ProxyServer server() {
         return server;
     }
 
-    public TrustManager trustManager() {
-        return trustManager;
+    public HaikyoSessions sessions() {
+        return sessions;
     }
 
     public Localization localization() {
@@ -299,14 +207,7 @@ public final class HaikyoVelocityPlugin {
         ensureDefaultConfigOnDisk();
         HaikyoConfig cfg = loadConfigFromDisk();
         this.localization = Localization.loadDefault(cfg.language(), dataDirectory.resolve("lang"));
-        trustManager.reloadConfig(cfg, TrustManager.ServerRole.PROXY);
-    }
-
-    private void pushLinkToCurrentBackend(Player player) {
-        player.getCurrentServer().ifPresent(conn ->
-                trustManager.buildSignedLinkFrame(player.getUniqueId())
-                        .ifPresent(frame -> conn.sendPluginMessage(LINK_ID, frame))
-        );
+        sessions.reloadConfig(cfg, ServerRole.PROXY);
     }
 
     private boolean sendToPlayer(UUID playerId, String channel, byte[] wireFrame) {
@@ -323,11 +224,8 @@ public final class HaikyoVelocityPlugin {
             String locale = playerLocale == null
                     ? localization.defaultLocale()
                     : Localization.normalizeLocale(playerLocale.toLanguageTag());
-            String downloadUrl = trustManager.config().downloadUrl();
-            String msg = ("kick.attestation_failed".equals(reasonKey) || "kick.suspect_blocked".equals(reasonKey))
-                    ? localization.getForLocale(locale, reasonKey, detail, downloadUrl)
-                    : localization.getForLocale(locale, reasonKey, downloadUrl);
-            player.disconnect(Component.text(msg));
+            player.disconnect(Component.text(KickMessages.render(
+                    localization, locale, reasonKey, detail, sessions.config().downloadUrl())));
         });
     }
 
@@ -351,10 +249,9 @@ public final class HaikyoVelocityPlugin {
         Path cfgFile = dataDirectory.resolve("config.yml");
         if (Files.isRegularFile(cfgFile)) {
             try {
-                java.util.List<String> added = dev.haikyo.core.config.ConfigUpdater.updateFile(cfgFile);
-                if (!added.isEmpty()) {
-                    logger.info("config.yml updated with new options (old file kept as config.yml.bak): {}",
-                            String.join(", ", added));
+                ConfigUpdater.Result updated = ConfigUpdater.updateFile(cfgFile);
+                if (updated.changed()) {
+                    logger.info(updated.summary());
                 }
             } catch (IOException | RuntimeException e) {
                 logger.warn("Could not update config.yml with new options: {}", e.getMessage());

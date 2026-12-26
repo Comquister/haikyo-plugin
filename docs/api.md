@@ -1,122 +1,137 @@
 # Haikyo Public API, LuckPerms Contexts & Dynamic Permissions
 
-This guide covers how server owners grant dynamic permissions to Haikyo players (with or without LuckPerms) and how third-party plugin developers integrate with `haikyo-api`.
+How to give permissions to Haikyo players, with or without LuckPerms, and how other plugins use `haikyo-api`.
 
 ---
 
-## 1. LuckPerms Dynamic Contexts (Paper, Folia, Velocity, Fabric)
+## 1. LuckPerms contexts (Paper, Folia, Velocity, Fabric)
 
-When **LuckPerms** is installed, Haikyo automatically registers a `ContextCalculator` exposing four live per-player contexts:
+With **LuckPerms** installed, Haikyo registers two contexts per player:
 
-| Context Key | Values | Description |
+| Context | Values | Meaning |
 |---|---|---|
-| `haikyo-client` | `true` \| `false` | Whether the player completed the Haikyo handshake. |
-| `haikyo-attested` | `true` \| `false` | Whether the player's current trust level is `ATTESTED`. |
-| `haikyo-trust` | `none` \| `attested` \| `suspect` | Exact Haikyo trust level. |
-| `haikyo-channel` | e.g. `release`, `stable`, `beta`, `dev` | Client release channel (only present when connected with Haikyo). |
+| `haikyo-client` | `true` \| `false` | Whether the player's client answered the Haikyo handshake. |
+| `haikyo-channel` | for example `release`, `stable`, `beta`, `dev` | Release channel of the client. Only present after the player allows `version` or `game`. |
 
-Whenever a player completes the handshake or transitions trust levels (`NONE` ↔ `ATTESTED` ↔ `SUSPECT`), Haikyo immediately signals LuckPerms to refresh cached contexts.
-
-### Example LuckPerms Commands
+Both are what the client said. Do not hang anything sensitive on them.
 
 ```text
-# Grant a cosmetics permission only to attested Haikyo players
-/lp group default permission set myserver.cosmetics.cape true haikyo-attested=true
-
-# Grant a special queue priority to any Haikyo client user
+# A queue priority for Haikyo players
 /lp group default permission set queue.priority.haikyo true haikyo-client=true
 
-# Restrict an arena command if a player becomes SUSPECT
-/lp group default permission set arena.ranked.join false haikyo-trust=suspect
-
-# Allow beta testers into a test world
+# Beta testers into a test world
 /lp group default permission set server.beta.access true haikyo-channel=beta
 ```
 
 ---
 
-## 2. Built-in Extra Permissions (No LuckPerms Required)
-
-On Paper & Folia, you can grant dynamic permissions directly in `plugins/Haikyo/config.yml` without installing any permissions plugin:
+## 2. Permissions without LuckPerms (Paper, Folia)
 
 ```yaml
 permissions:
   on-haikyo:
     - "myserver.haikyo.badge"
-  on-attested:
-    - "myserver.ranked.play"
-    - "myserver.cosmetics.trail"
 ```
 
-- `on-haikyo` nodes are granted as soon as the Haikyo handshake completes.
-- `on-attested` nodes are granted while `TrustLevel == ATTESTED` and are **immediately revoked** if trust drops to `SUSPECT` or `NONE`, or when the player disconnects.
-- All `PermissionAttachment` updates run on each player's Folia entity scheduler (`player.getScheduler()`).
+The player gets these nodes when the handshake completes and loses them on quit.
 
 ---
 
-## 3. Third-Party Java API (`haikyo-api`)
+## 3. Java API (`haikyo-api`)
 
-Add `haikyo-api` as a `compileOnly` dependency and declare `softdepend: [Haikyo]` (or `depend: [Haikyo]`) in your `plugin.yml`.
+Add `haikyo-api` as a `compileOnly` dependency and declare `softdepend: [Haikyo]` (or `depend: [Haikyo]`) in your
+`plugin.yml`.
 
-### Obtaining `HaikyoApi`
+### Getting `HaikyoApi`
 
 ```java
 import dev.haikyo.api.HaikyoApi;
 import dev.haikyo.api.HaikyoApiProvider;
 import org.bukkit.Bukkit;
 
-// Option A: Bukkit / Paper ServicesManager
+// Bukkit / Paper ServicesManager
 HaikyoApi api = Bukkit.getServicesManager().load(HaikyoApi.class);
 
-// Option B: Platform-independent provider (Paper, Folia, Velocity, Fabric)
+// Any platform (Paper, Folia, Velocity, Fabric)
 HaikyoApiProvider.get().ifPresent(haikyo -> {
-    if (haikyo.isAttested(player.getUniqueId())) {
-        // Player is verified and clean
+    if (haikyo.isHaikyoClient(player.getUniqueId())) {
+        // The client answered the handshake
     }
 });
 ```
 
-### Integrating a Custom Anticheat
+### Turning a module off for one player
 
 ```java
-HaikyoApiProvider.get().ifPresent(api -> {
-    // 1. Ask Haikyo whether a noisy heuristic check may be relaxed for this player
-    //    (honors config.yml check table, sampling fraction, and haikyo:ac input telemetry)
-    if (api.shouldRelaxCheck(playerId, "myanticheat", "AimHeuristicA")) {
-        event.setCancelled(true);
-        return;
+api.blockModule(playerId, "zoom", "Off during the match");
+api.unblockModule(playerId, "zoom");
+Set<String> blocked = api.blockedModules(playerId);
+```
+
+- The block goes on top of the rules of `config.yml`. After `unblockModule` those rules apply again.
+- It lives in memory. It ends when the player leaves or the server stops, and the client saves nothing.
+- The id works with or without the `haikyo.` or `extra.` prefix. The player sees the reason in the client menu.
+- `blockModule` returns `false` when the player is offline, the id is invalid, or the plugin runs on a proxy. It
+  works before the handshake too: the rule goes out as soon as the client answers.
+
+### Asking the client
+
+```java
+api.queryGame(playerId, "MyPlugin").thenAccept(result -> {
+    if (result.isOk()) {
+        GameInfo game = result.data().get();
+        getLogger().info(game.minecraft() + ", " + game.fps() + " fps");
+    } else {
+        getLogger().info(result.status() + " " + result.detail());
     }
-
-    // 2. Emit a custom external signal (transitions player to SUSPECT)
-    api.addExternalSignal(playerId, "MyAnticheat", "impossible_packet_sequence");
-
-    // 3. Flag a player as SUSPECT and promote to requires-haikyo.json
-    //    (automatically syncs over signed haikyo:link 0x03 to Velocity when configured!)
-    api.flagSuspect(playerId, "MyAnticheat", "Repeated Reach violations");
 });
+
+api.takeScreenshot(playerId, staffName).thenAccept(result ->
+        result.data().ifPresent(shot -> save(shot.image())));
 ```
 
-### Inspecting Client Integrity Reports
+| Method | Scope | Data |
+|---|---|---|
+| `queryGame` | `game` | `GameInfo`: version, channel, Minecraft version, language, FPS, modules, options, key binds, resource packs, shader |
+| `querySystem` | `environment` | `SystemInfo`: system, CPU, RAM, GPU, storage, display, `hwid` |
+| `queryLibraries` | `libraries` | `LibrariesInfo`: up to 1024 `LibraryInfo` (name, version, SHA-256, signature, signer, location) |
+| `takeScreenshot` | `screenshot` | `Screenshot`: width, height, JPEG bytes |
+
+- Every method takes `(UUID playerId, String requestedBy)` and returns `CompletableFuture<QueryResult<…>>`.
+  `requestedBy` goes to `audit.log`: use the staff member's name or your plugin's name.
+- The future always completes normally, within about 30 seconds. It may complete on another thread, so go back to
+  your scheduler before touching the game.
+- The player has to allow each scope, and it must be in `consent-scopes`. Nothing in this API skips that.
+
+| `QueryStatus` | Meaning |
+|---|---|
+| `OK` | `data()` is present |
+| `CONSENT_DECLINED` | The player declined |
+| `CONSENT_PENDING` | The player has not answered yet, or the server does not ask for the scope |
+| `RATE_LIMITED` | The client answers each kind every 5 s, and screenshots every 10 s |
+| `UNSUPPORTED` | This client, its system or this server role cannot do it. Clients up to v0.1.48 only take screenshots, libraries only exist on Windows, and a proxy never asks |
+| `DISABLED` | Turned off in `config.yml` |
+| `FAILED` | The client could not answer, or sent something invalid |
+| `TIMED_OUT` | No answer in 30 s |
+| `NOT_CONNECTED` | Offline, left before answering, or not a Haikyo player |
+
+**The client only informs.** A modified client can lie, so do not punish anyone on an answer alone. `hwid` is not a
+person: PCs with the same parts share it. Resource packs in `GameInfo` are information, never a reason for suspicion.
+
+### Reading consent
 
 ```java
-HaikyoApiProvider.get().ifPresent(api -> {
-    // Pull latest verified integrity report on demand
-    api.getLastIntegritySnapshot(playerId).ifPresent(snap -> {
-        boolean agentActive = snap.agentControl();
-        var zoomState = snap.mods().get("zoom");
-        // Inspect snap.signals(), snap.sequence(), snap.reportTimestamp()
-    });
-
-    // Or subscribe to every verified integrity_report in real time
-    api.registerIntegrityListener(snapshot -> {
-        if (!snapshot.signals().isEmpty()) {
-            logger.info("Player " + snapshot.playerId() + " signals: " + snapshot.signals());
-        }
-    });
+api.getPlayerSession(playerId).ifPresent(session -> {
+    session.consentedScopes();   // for example [game, screenshot]
+    session.declinedScopes();    // for example [libraries]
+    session.availableQueries();  // what the client answers right now
+    session.clientVersion();     // empty until the player allows "version" or "game"
 });
 ```
 
-### Registering a Custom Server Mod Channel (`haikyo:mod/<id>`)
+A scope you ask for that is in neither set has no answer yet. The player can change the answer at any time.
+
+### A channel for your own mod (`haikyo:mod/<id>`)
 
 ```java
 import java.nio.charset.StandardCharsets;
@@ -162,3 +177,14 @@ HaikyoModsApiProvider.get().ifPresent(mods -> {
 Markers/areas registered through the API are kept in memory (re-register them on enable); markers added with
 `/haikyo map` are persisted. WorldGuard/GriefPrevention regions are not imported automatically: claim plugins
 (or a small bridge plugin) can publish their regions with `upsertArea`.
+
+---
+
+## 4. Moving from 0.6
+
+| Removed | Use instead |
+|---|---|
+| `TrustLevel`, `getTrustLevel`, `isAttested`, `addTrustChangeListener` | Nothing. The plugin no longer judges players. `isHaikyoClient` says who answered the handshake |
+| `shouldRelaxCheck`, `addExternalSignal`, `flagSuspect`, signal listeners | Your anticheat, on its own |
+| `getLastIntegritySnapshot`, `registerIntegrityListener` | `queryGame` |
+| Contexts `haikyo-attested` and `haikyo-trust` | `haikyo-client` |

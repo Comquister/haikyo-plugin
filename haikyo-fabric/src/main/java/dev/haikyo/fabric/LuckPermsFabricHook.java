@@ -17,9 +17,8 @@
  */
 package dev.haikyo.fabric;
 
-import dev.haikyo.api.TrustLevel;
 import dev.haikyo.core.permissions.HaikyoContextData;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 import net.fabricmc.loader.api.FabricLoader;
 import net.luckperms.api.LuckPerms;
 import net.luckperms.api.LuckPermsProvider;
@@ -50,12 +49,12 @@ public final class LuckPermsFabricHook {
     private LuckPermsFabricHook() {
     }
 
-    public static Handle tryRegister(Supplier<MinecraftServer> serverSupplier, TrustManager trustManager) {
+    public static Handle tryRegister(Supplier<MinecraftServer> serverSupplier, HaikyoSessions sessions) {
         if (!FabricLoader.getInstance().isModLoaded("luckperms")) {
             return null;
         }
         try {
-            return Registrar.register(serverSupplier, trustManager);
+            return Registrar.register(serverSupplier, sessions);
         } catch (Throwable t) {
             HaikyoFabricMod.LOGGER.debug("LuckPerms API unavailable on Fabric: {}", t.getMessage());
             return null;
@@ -63,9 +62,9 @@ public final class LuckPermsFabricHook {
     }
 
     private static final class Registrar {
-        static Handle register(Supplier<MinecraftServer> serverSupplier, TrustManager trustManager) {
+        static Handle register(Supplier<MinecraftServer> serverSupplier, HaikyoSessions sessions) {
             LuckPerms lp = LuckPermsProvider.get();
-            CalculatorImpl calc = new CalculatorImpl(trustManager);
+            CalculatorImpl calc = new CalculatorImpl(sessions);
             lp.getContextManager().registerCalculator(calc);
             return new Handle() {
                 @Override
@@ -91,16 +90,16 @@ public final class LuckPermsFabricHook {
     }
 
     private static final class CalculatorImpl implements ContextCalculator<ServerPlayer> {
-        private final TrustManager trustManager;
+        private final HaikyoSessions sessions;
 
-        CalculatorImpl(TrustManager trustManager) {
-            this.trustManager = trustManager;
+        CalculatorImpl(HaikyoSessions sessions) {
+            this.sessions = sessions;
         }
 
         @Override
         public void calculate(ServerPlayer target, ContextConsumer consumer) {
             Map<String, String> contexts = HaikyoContextData.contextsFor(
-                    trustManager.getPlayerSession(target.getUUID())
+                    sessions.getPlayerSession(target.getUUID())
             );
             for (Map.Entry<String, String> e : contexts.entrySet()) {
                 consumer.accept(e.getKey(), e.getValue());
@@ -112,11 +111,6 @@ public final class LuckPermsFabricHook {
             ImmutableContextSet.Builder b = ImmutableContextSet.builder();
             b.add(HaikyoContextData.KEY_CLIENT, "true");
             b.add(HaikyoContextData.KEY_CLIENT, "false");
-            b.add(HaikyoContextData.KEY_ATTESTED, "true");
-            b.add(HaikyoContextData.KEY_ATTESTED, "false");
-            for (TrustLevel lvl : TrustLevel.values()) {
-                b.add(HaikyoContextData.KEY_TRUST, lvl.wireName());
-            }
             b.add(HaikyoContextData.KEY_CHANNEL, "stable");
             b.add(HaikyoContextData.KEY_CHANNEL, "release");
             b.add(HaikyoContextData.KEY_CHANNEL, "beta");

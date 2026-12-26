@@ -3,7 +3,7 @@
   "id": "haikyo",
   "version": "${version}",
   "name": "Haikyo",
-  "description": "Server-side integration for the Haikyo Minecraft Client (attestation, mod rules, trust levels, admin tools, Simple Voice Chat extras)",
+  "description": "Server-side integration for the Haikyo Minecraft Client (module rules, client queries with the player's consent, server mods, voice chat)",
   "authors": [
     "Haikyo Project Contributors"
   ],

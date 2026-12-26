@@ -26,7 +26,7 @@ import dev.haikyo.core.mods.endpoint.JeiGiveRequest;
 import dev.haikyo.core.mods.endpoint.MapEndpoint;
 import dev.haikyo.core.mods.endpoint.ModPlatform;
 import dev.haikyo.core.mods.endpoint.ReplayEndpoint;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 import dev.haikyo.core.util.JsonCodec;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.network.chat.Component;
@@ -56,20 +56,20 @@ import java.util.function.Supplier;
  */
 final class FabricModsV2 implements ModPlatform, JeiEndpoint.Actions, MapEndpoint.Actions, ReplayEndpoint.Actions {
     private final Supplier<MinecraftServer> server;
-    private final TrustManager trustManager;
+    private final HaikyoSessions sessions;
     private final Supplier<Localization> localization;
     private final ConcurrentHashMap<UUID, double[]> positions = new ConcurrentHashMap<UUID, double[]>();
     private final ConcurrentHashMap<UUID, String> worlds = new ConcurrentHashMap<UUID, String>();
     private final ConcurrentHashMap<UUID, String> names = new ConcurrentHashMap<UUID, String>();
     private final ModsV2Service service;
 
-    FabricModsV2(Supplier<MinecraftServer> server, TrustManager trustManager, Supplier<Localization> localization, Path dataDir) {
+    FabricModsV2(Supplier<MinecraftServer> server, HaikyoSessions sessions, Supplier<Localization> localization, Path dataDir) {
         this.server = server;
-        this.trustManager = trustManager;
+        this.sessions = sessions;
         this.localization = localization;
-        trustManager.setEffectiveRulesResolver(this::resolveRules);
+        sessions.setEffectiveRulesResolver(this::resolveRules);
         // lodWorlds == null: the LOD endpoint is not offered on Fabric
-        this.service = new ModsV2Service(trustManager, this, dataDir, this, this, this, null);
+        this.service = new ModsV2Service(sessions, this, dataDir, this, this, this, null);
     }
 
     ModsV2Service service() {
@@ -78,7 +78,7 @@ final class FabricModsV2 implements ModPlatform, JeiEndpoint.Actions, MapEndpoin
 
     private Map<String, ModRule> resolveRules(UUID playerId) {
         final String world = worlds.get(playerId);
-        return EffectiveRuleResolver.resolve(trustManager.config().modRulesConfig(), new EffectiveRuleResolver.PlayerContext() {
+        return EffectiveRuleResolver.resolve(sessions.config().modRulesConfig(), new EffectiveRuleResolver.PlayerContext() {
             @Override
             public String world() {
                 return world;
@@ -164,7 +164,7 @@ final class FabricModsV2 implements ModPlatform, JeiEndpoint.Actions, MapEndpoin
 
     @Override
     public Map<String, ModRule> rulesOf(UUID playerId) {
-        return trustManager.lastSentRules(playerId).orElseGet(() -> trustManager.effectiveRules(playerId));
+        return sessions.lastSentRules(playerId).orElseGet(() -> sessions.effectiveRules(playerId));
     }
 
     @Override
@@ -190,7 +190,7 @@ final class FabricModsV2 implements ModPlatform, JeiEndpoint.Actions, MapEndpoin
 
     @Override
     public boolean send(UUID playerId, String modId, byte[] payload) {
-        return trustManager.sendToPlayer(playerId, modId, payload);
+        return sessions.sendToPlayer(playerId, modId, payload);
     }
 
     @Override

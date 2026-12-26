@@ -39,44 +39,63 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Brings an existing {@code config.yml} up to date with the bundled default: every key the default
- * has and the file lacks is inserted, with the comment lines above it, next to its siblings. The
- * server owner's values, comments, order and removed sections are never touched. Works on the text
- * so comments survive; the result is checked to parse back to the same values before it is used.
+ * Brings an existing {@code config.yml} up to date with the bundled default: keys the plugin no
+ * longer reads are removed ({@link LegacyConfigMigration}), and every key the default has and the
+ * file lacks is inserted, with the comment lines above it, next to its siblings. The server owner's
+ * values, comments and order are not touched. Works on the text so comments survive; the result is
+ * checked to parse back to the same values before it is used.
  */
 public final class ConfigUpdater {
 
     /**
-     * Sections whose children are the owner's own data (keys, rules, check tables): when the
-     * section exists, missing default children are not added back.
+     * Sections whose children are the owner's own data (rules): when the section exists, missing
+     * default children are not added back.
      */
     static final Set<String> FREE_FORM = Collections.unmodifiableSet(new HashSet<String>(Arrays.asList(
-            "attestation.public-keys",
             "mods.rules",
             "mods.tiers",
-            "mods.worlds",
-            "anticheat.checks"
+            "mods.worlds"
     )));
+
+    private static final String REQUIRE_CONSENT = "require-consent";
 
     private static final Pattern KEY_LINE = Pattern.compile(
             "^( *)(\"[^\"]*\"|'[^']*'|[A-Za-z0-9_.*-]+)\\s*:(.*)$");
 
     public static final class Result {
         private final String text;
+        private final boolean changed;
         private final List<String> added;
+        private final List<String> removed;
 
-        Result(String text, List<String> added) {
+        Result(String text, boolean changed, List<String> added, List<String> removed) {
             this.text = text;
+            this.changed = changed;
             this.added = Collections.unmodifiableList(added);
+            this.removed = Collections.unmodifiableList(removed);
         }
 
-        /** Updated file text (unchanged when nothing was added). */
+        static Result unchanged(String text) {
+            return new Result(text, false, Collections.<String>emptyList(), Collections.<String>emptyList());
+        }
+
+        /** Updated file text. */
         public String text() { return text; }
 
         /** Dotted paths of the keys that were inserted, in insertion order. */
         public List<String> added() { return added; }
 
-        public boolean changed() { return !added.isEmpty(); }
+        /** Keys and scopes that were removed because the plugin no longer reads them. */
+        public List<String> removed() { return removed; }
+
+        public boolean changed() { return changed; }
+
+        /** One line for the server log. */
+        public String summary() {
+            return "config.yml updated (old file kept as config.yml.bak)"
+                    + (added.isEmpty() ? "" : "; added: " + String.join(", ", added))
+                    + (removed.isEmpty() ? "" : "; removed: " + String.join(", ", removed));
+        }
     }
 
     private ConfigUpdater() {
@@ -84,31 +103,31 @@ public final class ConfigUpdater {
 
     /**
      * Updates {@code config.yml} in place from the bundled {@code /config.yml}. The previous file is
-     * kept as {@code config.yml.bak}. Returns the inserted key paths (empty when up to date, when
-     * the file cannot be parsed, or when the merge would change an existing value).
+     * kept as {@code config.yml.bak}. The result is unchanged when the file is up to date, missing or
+     * cannot be parsed, or when the update would change one of the owner's values.
      */
-    public static List<String> updateFile(Path cfgFile) throws IOException {
+    public static Result updateFile(Path cfgFile) throws IOException {
         if (cfgFile == null || !Files.isRegularFile(cfgFile)) {
-            return Collections.emptyList();
+            return Result.unchanged("");
         }
         String defaults;
         try (InputStream is = ConfigUpdater.class.getResourceAsStream("/config.yml")) {
             if (is == null) {
-                return Collections.emptyList();
+                return Result.unchanged("");
             }
             defaults = new String(Java8Compat.readAllBytes(is), StandardCharsets.UTF_8);
         }
         String current = Java8Compat.readString(cfgFile, StandardCharsets.UTF_8);
         Result res = update(current, defaults);
         if (!res.changed()) {
-            return Collections.emptyList();
+            return res;
         }
         Path bak = cfgFile.resolveSibling(cfgFile.getFileName().toString() + ".bak");
         Files.copy(cfgFile, bak, StandardCopyOption.REPLACE_EXISTING);
         Path tmp = cfgFile.resolveSibling(cfgFile.getFileName().toString() + ".tmp");
         Java8Compat.writeString(tmp, res.text(), StandardCharsets.UTF_8);
         Files.move(tmp, cfgFile, StandardCopyOption.REPLACE_EXISTING);
-        return res.added();
+        return res;
     }
 
     public static Result update(String current, String defaults) {
@@ -117,12 +136,13 @@ public final class ConfigUpdater {
         try {
             before = SimpleYamlParser.parse(current);
         } catch (RuntimeException e) {
-            return new Result(current, new ArrayList<String>());
+            return Result.unchanged(current);
         }
 
         List<String> def = splitLines(defaults);
         List<Node> defNodes = scan(def);
-        List<String> user = new ArrayList<String>(splitLines(current));
+        LegacyConfigMigration migration = new LegacyConfigMigration(splitLines(current), before, def);
+        List<String> user = migration.lines();
         List<String> added = new ArrayList<String>();
         List<String> insertedRoots = new ArrayList<String>();
 
@@ -174,23 +194,28 @@ public final class ConfigUpdater {
             insertedRoots.add(d.path);
         }
 
-        if (added.isEmpty()) {
-            return new Result(current, added);
+        if (added.contains(REQUIRE_CONSENT) && Boolean.TRUE.equals(before.get("require-haikyo"))) {
+            // Without the key the plugin follows require-haikyo, so writing it down must not change that.
+            int line = index(scan(user)).get(REQUIRE_CONSENT).line;
+            user.set(line, REQUIRE_CONSENT + ": true");
         }
+
         String out = String.join(newline, user);
         if (current.endsWith("\n") && !out.endsWith("\n")) {
             out = out + newline;
         }
+        if (out.equals(current)) {
+            return Result.unchanged(current);
+        }
         // Safety net: every value the owner had must parse back unchanged.
         try {
-            Map<String, Object> after = SimpleYamlParser.parse(out);
-            if (!containsAll(after, before)) {
-                return new Result(current, new ArrayList<String>());
+            if (!containsAll(SimpleYamlParser.parse(out), migration.values())) {
+                return Result.unchanged(current);
             }
         } catch (RuntimeException e) {
-            return new Result(current, new ArrayList<String>());
+            return Result.unchanged(current);
         }
-        return new Result(out, added);
+        return new Result(out, true, added, migration.removed());
     }
 
     // -------------------------------------------------------------------------
@@ -284,7 +309,8 @@ public final class ConfigUpdater {
                     end++;
                     continue;
                 }
-                if (leading(l) <= indent) {
+                // At the key's own indent only its items, or the bracket that closes it, still belong to it.
+                if (leading(l) < indent || (leading(l) == indent && "-]}".indexOf(l.trim().charAt(0)) < 0)) {
                     break;
                 }
                 end++;
@@ -318,7 +344,7 @@ public final class ConfigUpdater {
         return false;
     }
 
-    private static Map<String, Node> index(List<Node> nodes) {
+    static Map<String, Node> index(List<Node> nodes) {
         Map<String, Node> m = new LinkedHashMap<String, Node>();
         for (Node n : nodes) {
             if (!m.containsKey(n.path)) {
@@ -383,6 +409,9 @@ public final class ConfigUpdater {
             }
             Object a = after.get(e.getKey());
             Object b = e.getValue();
+            if (b instanceof Map && ((Map<?, ?>) b).isEmpty() && a == null) {
+                continue;
+            }
             if (b instanceof Map && a instanceof Map) {
                 if (!containsAll((Map<String, Object>) a, (Map<String, Object>) b)) {
                     return false;

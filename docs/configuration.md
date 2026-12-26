@@ -1,40 +1,46 @@
 # Configuration Reference (`config.yml`)
 
-This file documents all configuration keys supported by `haikyo-paper` (Paper & Folia), `haikyo-velocity` (Velocity), and `haikyo-fabric` (Fabric).
+This file documents all configuration keys supported by `haikyo-paper` (Paper & Folia), `haikyo-velocity` (Velocity), and `haikyo-fabric` (Fabric). PumpkinMC uses another file, see [PumpkinMC](#pumpkinmc-configtoml).
 
-**Automatic updates.** On startup and on `/haikyo reload`, keys added in a newer plugin version are inserted into your existing `config.yml` with their comments, next to their siblings. Your values, comments and order are kept; sections you removed from the owner-data tables (`attestation.public-keys`, `mods.rules`, `mods.tiers`, `mods.worlds`, `anticheat.checks`) are not brought back. The previous file is saved as `config.yml.bak` and the console lists the keys that were added.
+**Automatic updates.** On startup and on `/haikyo reload`, keys added in a newer plugin version are inserted into your existing `config.yml` with their comments, next to their siblings. Your values, comments and order are kept. Entries you removed from `mods.rules`, `mods.tiers` and `mods.worlds` are not brought back. The previous file is saved as `config.yml.bak`, and the console lists what changed.
+
+### Coming from 0.6
+
+The first start of 0.7 rewrites the old file (and keeps the backup):
+
+- `attestation`, `link`, `anticheat`, `server-address` and `permissions.on-attested` are removed.
+- `attestation-timeout-seconds` becomes `handshake-timeout-seconds`, with your value.
+- `integrity`, `inputs`, `gameplay_inputs` and `mods` leave `consent-scopes`. The other scopes stay, and no new one is added. A server with the old default list ends up asking only for `version`: add `game`, `environment`, `libraries` or `screenshot` to use the queries.
+- `require-consent` is added with the value of `require-haikyo`.
+
+By hand: `requires-haikyo.json` is no longer read, so you can delete it. Update the proxy and the servers behind it together. A 0.6 proxy keeps the client's answer to itself, so a 0.7 server behind it with `require-haikyo` would kick everyone.
 
 ## General
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `language` | string | `en_us` | Default language for console logs and fallback messages (`en_us`, `pt_br`, `es_es`). Players see messages in their own client locale when supported. |
-| `role` | string | `auto` | `auto`, `standalone`, `backend`, or `proxy`. In `auto` mode, Paper/Folia inspects `config/paper-global.yml` for Velocity forwarding and uses `backend` if `link.shared-secret` is set, otherwise safely falls back to `standalone` with a warning. |
-| `server-address` | string | `""` | Canonical public address (e.g. `play.example.com:25565`) validated against signed attestation tokens. Leave empty to accept any address. |
-| `server-id` | string | `"haikyo-server"` | Identifier advertised to clients in `haikyo:control` `hello` (used by clients to scope per-server/per-network consent and default HWID salt). |
-| `download-url` | string | `"https://haikyo.conquister.net"` | URL included in kick messages when Haikyo is required. |
-| `require-haikyo` | boolean | `false` | When `true`, all players must complete Haikyo attestation within `attestation-timeout-seconds`. |
-| `attestation-timeout-seconds` | int | `15` | Grace period before kicking a player who is required to use Haikyo (globally or via `requires-haikyo.json`). |
-| `consent-scopes` | list | `[version, integrity, mods, inputs]` | Scopes requested on the client's first-join consent screen. Optional admin scopes: `environment`, `screenshot`. |
+| `role` | string | `auto` | `auto`, `standalone`, `backend`, or `proxy`. With `auto`, Paper/Folia is `backend` when `config/paper-global.yml` or `spigot.yml` has proxy forwarding on, and `standalone` otherwise. Velocity is always `proxy`. Fabric cannot tell: set `backend` by hand when it is behind a proxy. |
+| `server-id` | string | `"haikyo-server"` | Name of the server, sent to clients. On a standalone server the player's consent is saved per address and `server-id`, so do not change it later. |
+| `download-url` | string | `"https://haikyo.conquister.net"` | Link in the `require-haikyo` kick message. |
+| `require-haikyo` | boolean | `false` | Kicks players whose client does not answer the handshake within `handshake-timeout-seconds`. It is not proof: a modified client can answer too. |
+| `require-consent` | boolean | `false` | Kicks Haikyo players who decline one of the requested scopes. Players still reading the consent screen are never kicked. When the key is missing, it follows `require-haikyo`. |
+| `handshake-timeout-seconds` | int | `15` | How long a client has to answer the handshake (at least 3). |
+| `consent-scopes` | list | `[game, environment, libraries, screenshot]` | What the server asks the player to share, see below. `[]` asks for nothing. |
 
-## Attestation (`attestation.*`)
+### Consent scopes
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `attestation.public-keys` | map | `{}` | Map of `key_id -> Base64 Ed25519 public key` (accepts raw 32-byte keys or X.509 SPKI DER keys). Never place private keys here. |
-| `attestation.revoked-versions` | list | `[]` | Client version strings explicitly rejected by this server. |
-| `attestation.require-no-agent` | boolean | `true` | Marks a player `SUSPECT` if their integrity report indicates Agent Control (`--control`) is active. |
-| `attestation.report-interval-min-seconds` | int | `15` | Minimum randomized interval between client integrity reports. |
-| `attestation.report-interval-max-seconds` | int | `45` | Maximum randomized interval between client integrity reports. Missing reports beyond `2 * max + 10s` mark the player `SUSPECT`. |
+| Scope | Lets the server see | Used by |
+|---|---|---|
+| `version` | Client version | `/haikyo status` |
+| `game` | Client version, modules, options, key binds, packs and shaders | `/haikyo info` |
+| `environment` | PC parts and a hardware id made only for this server | `/haikyo info`, `/haikyo hwid` |
+| `libraries` | Libraries loaded in the game process (Windows) | `/haikyo dlls` |
+| `screenshot` | One frame of the game, with a notice to the player | `/haikyo screenshot` |
 
-## Proxy Link (`link.*`)
+The player accepts or declines, and can change the answer in the client menu. A scope that no enabled query uses is not requested. Players who are online see new scopes the next time they join.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `link.shared-secret` | string | `""` | Shared HMAC-SHA256 secret between Velocity (`proxy`) and Paper/Folia (`backend`). Must be identical on both sides. If empty or invalid on a backend, the backend rejects forged proxy claims and falls back to `standalone`. |
-| `link.session-ttl-seconds` | int | `60` | Validity duration of signed `haikyo:link` transfer frames. |
-| `link.sync-requires-to-proxy` | boolean | `true` | On backend (Paper/Folia): propagates `requires-haikyo.json` promotions (`/haikyo suspect` and `always`-check anticheat flags) and `/haikyo pardon` to Velocity over signed `haikyo:link` (`0x03`). Set `false` to keep `requires-haikyo.json` strictly local to the backend. |
-| `link.accept-backend-requires-sync` | boolean | `true` | On Velocity (`proxy`): controls whether the proxy accepts signed `haikyo:link` (`0x03`) require/pardon sync frames from backend servers. |
+**Networks.** A proxy and the servers behind it are one network, with one answer from the player. List in the proxy's `consent-scopes` everything the servers behind it ask for, so the player sees one screen instead of two.
 
 ## Mod Rules (`mods.*`)
 
@@ -46,7 +52,7 @@ mods:
       params:
         max_factor: 2.0      # arbitrary mod-declared parameters
       reason: "PvP zoom cap"
-    minimap:
+    map:
       action: block
       reason: "Disabled on this server"
   waypoints:
@@ -61,7 +67,9 @@ mods:
         color: "#FF6B35"
 ```
 
-Clients apply `mods.rules` locally and report active mod states in signed integrity reports. Any mismatch emits a `ModSignalEvent` and transitions the player to `SUSPECT`.
+The client applies the rules while the player is on this server, on top of their own settings, and saves nothing. The menu shows that the server turned the module off, with the `reason`. The key is the id of the module in the client menu, without prefix (`zoom` for `haikyo.zoom`); the full id works too. A modified client can ignore the rules.
+
+Other plugins can block a module for one player at runtime, see [api.md](api.md).
 
 ### Per-player effective rules (mods v2)
 
@@ -75,9 +83,7 @@ Clients apply `mods.rules` locally and report active mod states in signed integr
 An override that changes `action` without a `reason` clears the old reason; a final `block` carries no params.
 Rules are re-sent (only when they actually change) on join, LuckPerms permission recalculation, world change,
 `/haikyo reload`, and every 15 s as a fallback for permission plugins without events. `/haikyo rules <player>`
-shows a player's effective rules. Integrity reports are audited against each player's effective rules, with the
-param semantics of the v2 mods (ranked enums such as `jei.cheat` off < creative < server, `0 = unlimited` caps,
-and "must stay on" flags such as `replay.notify`); mismatches raise `mod_rule_violation:<mod>[:<param>]` and `SUSPECT`.
+shows a player's effective rules.
 
 Tier permissions are declared with `default: false`, so operators do not get them implicitly.
 
@@ -162,45 +168,24 @@ Bandwidth is a per-player token bucket of `server_rate_kbps` (rule param); `want
 `server_radius` chunks are dropped. Blocks use the exact `0xB1` format of the client spec (FNV-1a 64 hash, zlib),
 verified bit-exact against the Rust client test vector.
 
-## Integrated Anticheat (`anticheat.*`)
+## Queries and admin tools (`admin.*`)
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `anticheat.sampling-fraction` | double | `0.05` | Fraction of `ATTESTED` players (0.0–1.0) randomly selected to run ALL checks unrelaxed for ongoing false-positive measurement and integrity auditing. |
-| `anticheat.promote-suspect-to-require` | boolean | `true` | Automatically adds players flagged by `always` checks or `/haikyo suspect` to `requires-haikyo.json`. |
-| `anticheat.always-check-suspect` | boolean | `true` | A flag in an `always` check marks the player `SUSPECT` (and adds them to `requires-haikyo.json` with `promote-suspect-to-require`). Set `false` so the anticheat only punishes on its own and only `/haikyo suspect` marks players; relaxed checks stay relaxed for attested Haikyo players. |
-| `anticheat.block-suspect` | boolean | `false` | Kicks a player the moment they become `SUSPECT` (`/haikyo suspect`, a client signal, an `always` check flag, a missing integrity report) and keeps them out until `/haikyo pardon`. Blocked players are kept in `requires-haikyo.json` and synced to the proxy. Enable it on the Velocity proxy too, where client signals and missing reports are judged. Resource packs never make a player suspect. |
-| `anticheat.use-input-telemetry` | boolean | `true` | Verifies signed `haikyo:ac` per-tick gameplay inputs (movement/look/attack/use only — never chat/text keys) to corroborate relaxed flags. |
-| `anticheat.checks.<ac>.<check>` | `always` \| `relaxed` | `always` | Classifies checks per anticheat (`grim`, `vulcan`, `generic`). Supports trailing `*` wildcards (e.g. `aim*`). Unlisted checks ALWAYS default to `always`. |
-| `anticheat.generic-adapter.enabled` | boolean | `false` | Enables command-based flag filtering for other anticheats. |
-| `anticheat.generic-adapter.command-patterns` | list | `[]` | Command prefixes to filter (`"<prefix>"` or `"<prefix>|<checkName>"`). |
+| `admin.enabled` | boolean | `true` | When `false`, the server never queries clients and does not ask for the scopes those queries need. |
+| `admin.hwid-salt` | string | `""` | Salt the client mixes into its hardware id (`server-id` when empty). Changing it changes every id. |
+| `admin.audit-retention-days` | int | `30` | Days to keep `audit.log` lines and the files of `/haikyo dlls` (`libraries/`). The log says who asked, about whom and when, never the answer. |
+| `admin.screenshot.enabled` | boolean | `true` | When `false`, screenshots are off and the `screenshot` scope is not requested. |
+| `admin.screenshot.delivery` | string | `file` | `file` (saved in `screens/`), `builtin` (embedded HTTP server) or `upload`. |
+| `admin.screenshot.ttl-seconds` | int | `3600` | Time until the file or link is deleted. |
+| `admin.screenshot.max-width` / `max-height` | int | `1280` / `720` | Largest size asked for, up to `1920` / `1080`. |
+| `admin.screenshot.jpeg-quality` | int | `75` | JPEG quality (`20..95`). |
+| `admin.screenshot.max-bytes` | int | `1048576` | Largest JPEG, up to 1 MiB. |
+| `admin.screenshot.builtin.bind-host` / `port` | string / int | `"0.0.0.0"` / `8765` | Address of the embedded HTTP server, which serves `/haikyo/s/<128-bit-token>`. |
+| `admin.screenshot.builtin.public-url` | string | `""` | Public base URL (e.g. `https://screens.example.com:8765`). When empty, `builtin` falls back to `file`. |
+| `admin.screenshot.upload.url` / `auth-header` | string | `""` | Your own HTTP `PUT` endpoint (`{token}` is replaced) and an optional `Authorization` header. |
 
-### Default Anticheat Check Table
-
-| Anticheat | `always` (NEVER relaxed) | `relaxed` (cancelled for non-sampled `ATTESTED`) |
-|---|---|---|
-| **GrimAC** | `reach`, `timer`, `badpackets*`, `fly*`, `speed*`, all unlisted checks | `simulation`, `aim*`, `post*`, `groundspoof` |
-| **Vulcan** | `reach*`, `flight*`, `speed*`, `timer*`, `badpackets*`, all unlisted checks | `aim*`, `strafe*`, `groundspoof*` |
-| **Generic** | `reach*`, `fly*`, `speed*`, all unlisted checks | `aim*`, `simulation*` |
-
-- **GrimAC**: Automatically hooked when GrimAC is installed (soft-depend). Cancels `FlagEvent` only for `relaxed` checks on non-sampled `ATTESTED` players.
-- **Vulcan**: Hooked via runtime reflection on `me.frep.vulcan.api.event.VulcanFlagEvent` (no proprietary JAR bundled). Ensure `settings.enable-api: true` is set in Vulcan's config.
-- **Generic**: Filters configured commands via `anticheat.generic-adapter` and accepts external suspect reports via `/haikyo suspect <player> [reason]`.
-
-## Admin Tools (`admin.*`)
-
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `admin.hwid-salt` | string | `""` | Per-server salt mixed into the client's SHA-256 HWID derivation (`defaults to server-id` when empty). Two servers always see different HWIDs for the same PC. |
-| `admin.audit-retention-days` | int | `30` | Days before entries in `audit.log` are automatically pruned. `audit.log` stores who/whom/when only — NEVER screenshot images. |
-| `admin.screenshot.delivery` | string | `builtin` | `builtin`, `upload`, or `file`. |
-| `admin.screenshot.ttl-seconds` | int | `3600` | Link & file expiry (default 1 hour). Expired tokens return HTTP `404` and delete the file from disk. |
-| `admin.screenshot.max-width` / `max-height` | int | `1280` / `720` | Maximum downscaled dimensions requested from the client. |
-| `admin.screenshot.jpeg-quality` | int | `75` | JPEG compression quality (`20..95`). |
-| `admin.screenshot.max-bytes` | int | `1048576` | Maximum JPEG size (`<= 1 MiB`). |
-| `admin.screenshot.builtin.bind-host` / `port` | string / int | `"0.0.0.0"` / `8765` | Embedded HTTP server bind address for serving `/haikyo/s/<128-bit-token>`. |
-| `admin.screenshot.builtin.public-url` | string | `""` | Public base URL (e.g. `https://screens.example.com:8765`). If empty, automatically falls back safely to `file` mode (`plugins/Haikyo/screens/`). |
-| `admin.screenshot.upload.url` / `auth-header` | string | `""` | Owner-controlled HTTP `PUT` endpoint (supports `{token}` placeholder) and optional `Authorization` header. |
+The client limits how often it answers: each kind every 5 seconds, screenshots every 10. A query with no answer ends after 30 seconds.
 
 ## Voice Chat (`voice.*`, Mode A — Simple Voice Chat)
 
@@ -219,6 +204,40 @@ verified bit-exact against the Rust client test vector.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `permissions.on-haikyo` | list | `[]` | Permission nodes granted dynamically on Paper/Folia while the player is connected with Haikyo Client (works even without LuckPerms). |
-| `permissions.on-attested` | list | `[]` | Permission nodes granted while the player's trust level is `ATTESTED` (immediately revoked if trust drops to `SUSPECT`/`NONE` or on quit). |
 
-When **LuckPerms** is installed on Paper, Folia, Velocity, or Fabric, Haikyo also registers dynamic contexts (`haikyo-client`, `haikyo-attested`, `haikyo-trust`, `haikyo-channel`). See [docs/api.md](api.md) for usage examples.
+When **LuckPerms** is installed on Paper, Folia, Velocity, or Fabric, Haikyo also registers dynamic contexts (`haikyo-client`, `haikyo-channel`). See [docs/api.md](api.md) for usage examples.
+
+## PumpkinMC (`config.toml`)
+
+`haikyo-pumpkin` has its own, smaller file: `plugins/data/haikyo-pumpkin/config.toml`. It is created on the first start. Changes need a server restart; there is no `/haikyo reload`. With an unknown key or scope, the plugin does not load and the console says why. The plugin only speaks Brazilian Portuguese; the two kick messages can be changed here.
+
+**Allow `fs.write.data` first.** The Wasm plugin keeps its config, `audit.log` and screenshots in that folder, so it asks for this permission. Pumpkin asks in the console on the first start. Without an interactive console it denies the permission and the plugin does not load. To allow it beforehand, add this to `pumpkin.toml`:
+
+```toml
+[plugins.overrides.haikyo-pumpkin]
+allowed_permissions = ["fs.write.data"]
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `server_role` | `"standalone"` | `standalone`, `proxy` or `backend` (behind a proxy with the Haikyo plugin). There is no `auto`. |
+| `server_id` | `"pumpkin-server"` | Name of the server, sent to clients. The player's consent is saved with it, so do not change it later. |
+| `require_haikyo` | `false` | Kicks players whose client does not answer the handshake in time. Bedrock players cannot answer it, so they are kicked too. |
+| `hello_timeout_secs` | `15` | How long a client has to answer the handshake (at least 3). |
+| `kick_message` | text | Message of the `require_haikyo` kick. |
+| `require_consent` | `false` | Kicks Haikyo players who decline one of the `consent_scopes`. Players still reading the consent screen are not kicked. |
+| `consent_kick_message` | text | Message of the `require_consent` kick. |
+| `consent_scopes` | `["game", "environment", "libraries", "screenshot"]` | What the server asks the player to share. Same [scopes](#consent-scopes) as above. |
+| `hwid_salt` | `""` | Salt for the hardware id (`server_id` when empty). Changing it changes every id. |
+| `query_timeout_secs` | `30` | How long to wait for an answer (1 to 300). |
+| `screenshot_ttl_secs` | `3600` | Time until a screenshot is deleted. |
+| `[rules.<id>]` | none | Module rules, with `action`, `params` and `reason`, as in [`mods.rules`](#mod-rules-mods). The same for every player. |
+
+```toml
+[rules.zoom]
+action = "limit"
+params = { max_factor = 2.0 }
+reason = "PvP zoom cap"
+```
+
+Screenshots are saved only as files, in `plugins/data/haikyo-pumpkin/screens/`. There is no link or upload. `audit.log` is in `plugins/data/haikyo-pumpkin/` and is never trimmed.

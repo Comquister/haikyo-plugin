@@ -29,7 +29,7 @@ import dev.haikyo.core.mods.endpoint.MapEndpoint;
 import dev.haikyo.core.mods.endpoint.MapStore;
 import dev.haikyo.core.mods.endpoint.ModPlatform;
 import dev.haikyo.core.mods.endpoint.ReplayEndpoint;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -43,13 +43,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 /**
- * Wires the v2 server-supported mods into a {@link TrustManager}: registers {@code haikyo:mod/jei},
+ * Wires the v2 server-supported mods into a {@link HaikyoSessions}: registers {@code haikyo:mod/jei},
  * {@code haikyo:mod/map}, {@code haikyo:mod/replay} and {@code haikyo:mod/lod} per config, reacts to
  * per-player rule changes, owns the LOD worker pool and ticker, and implements {@link HaikyoModsApi}.
  * Platform glue (Paper/Folia, Fabric) supplies {@link ModPlatform}, the endpoint actions and LOD world access.
  */
 public final class ModsV2Service implements HaikyoModsApi {
-    private final TrustManager trustManager;
+    private final HaikyoSessions sessions;
     private final ModPlatform platform;
     private final Function<UUID, LodWorldAccess> lodWorlds;
     private final JeiRegistry jeiRegistry = new JeiRegistry();
@@ -72,13 +72,13 @@ public final class ModsV2Service implements HaikyoModsApi {
      * @param lodWorlds LOD world of a <em>player</em> (player UUID to the world they are in), or
      *                  {@code null} on platforms without server-side LOD (the endpoint is then never offered)
      */
-    public ModsV2Service(TrustManager trustManager, ModPlatform platform, Path dataDir,
+    public ModsV2Service(HaikyoSessions sessions, ModPlatform platform, Path dataDir,
                          JeiEndpoint.Actions jeiActions, MapEndpoint.Actions mapActions,
                          ReplayEndpoint.Actions replayActions, Function<UUID, LodWorldAccess> lodWorlds) {
-        this.trustManager = trustManager;
+        this.sessions = sessions;
         this.platform = platform;
         this.lodWorlds = lodWorlds;
-        this.config = trustManager.config();
+        this.config = sessions.config();
         ModsV2Config v2 = config.modsV2();
         this.jei = new JeiEndpoint(platform, jeiActions, jeiRegistry, () -> config.modsV2().jei());
         this.map = new MapEndpoint(platform, mapActions, new MapStore(dataDir.resolve("map")),
@@ -90,7 +90,7 @@ public final class ModsV2Service implements HaikyoModsApi {
         this.lod = new LodService(new LodPlatformBridge(), new LodGenerator(lodCache, lodWorkers, v2.lod().maxChunkLoads()),
                 lodSettings(v2.lod()), System::nanoTime);
         this.ticker = Executors.newSingleThreadScheduledExecutor(daemon("Haikyo-Mods-Ticker-"));
-        trustManager.addRulesListener((playerId, rules) -> onRulesChanged(playerId));
+        sessions.addRulesListener((playerId, rules) -> onRulesChanged(playerId));
     }
 
     private static ThreadFactory daemon(String prefix) {
@@ -110,14 +110,14 @@ public final class ModsV2Service implements HaikyoModsApi {
 
     /** Registers endpoints per config and starts the ticker. */
     public void enable() {
-        applyConfig(trustManager.config());
+        applyConfig(sessions.config());
         ticker.scheduleWithFixedDelay(this::safeTickFast, 100, 100, TimeUnit.MILLISECONDS);
         ticker.scheduleWithFixedDelay(this::safeTickSlow, 1, 1, TimeUnit.SECONDS);
     }
 
     /** Re-reads config ({@code /haikyo reload}); the LOD thread count needs a restart to change. */
     public void reload() {
-        applyConfig(trustManager.config());
+        applyConfig(sessions.config());
         map.resyncAll();
     }
 
@@ -137,7 +137,7 @@ public final class ModsV2Service implements HaikyoModsApi {
 
     private boolean toggle(boolean current, boolean wanted, String modId, String version, Handler h) {
         if (wanted && !current) {
-            trustManager.registerModEndpoint(modId, version, (playerId, id, payload) -> {
+            sessions.registerModEndpoint(modId, version, (playerId, id, payload) -> {
                 try {
                     h.handle(playerId, payload);
                 } catch (RuntimeException ignored) {
@@ -145,7 +145,7 @@ public final class ModsV2Service implements HaikyoModsApi {
                 }
             });
         } else if (!wanted && current) {
-            trustManager.unregisterModEndpoint(modId);
+            sessions.unregisterModEndpoint(modId);
         }
         return wanted;
     }
@@ -156,7 +156,7 @@ public final class ModsV2Service implements HaikyoModsApi {
 
     public void disable() {
         for (String id : new String[]{JeiEndpoint.MOD_ID, MapEndpoint.MOD_ID, ReplayEndpoint.MOD_ID, LodService.MOD_ID}) {
-            trustManager.unregisterModEndpoint(id);
+            sessions.unregisterModEndpoint(id);
         }
         jeiOn = mapOn = replayOn = lodOn = false;
         ticker.shutdownNow();
@@ -186,7 +186,7 @@ public final class ModsV2Service implements HaikyoModsApi {
             if (now - lastRulesRefreshNanos > 15_000_000_000L) {
                 lastRulesRefreshNanos = now;
                 for (UUID p : platform.onlinePlayers()) {
-                    trustManager.refreshModRules(p);
+                    sessions.refreshModRules(p);
                 }
             }
         } catch (Throwable ignored) {
@@ -223,7 +223,7 @@ public final class ModsV2Service implements HaikyoModsApi {
 
     /** World change: re-send rules (world overrides), map drawings of the new world and LOD info. */
     public void onWorldChange(UUID playerId) {
-        boolean sent = trustManager.refreshModRules(playerId);
+        boolean sent = sessions.refreshModRules(playerId);
         if (!sent) {
             // rules unchanged: listeners did not fire, but per-world data still changed
             if (mapOn) {

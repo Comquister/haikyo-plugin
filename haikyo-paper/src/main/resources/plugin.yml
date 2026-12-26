@@ -3,20 +3,18 @@ version: '${version}'
 main: dev.haikyo.paper.HaikyoPaperPlugin
 api-version: '1.13'
 folia-supported: true
-description: Server-side integration for the Haikyo Minecraft Client (attestation, mod rules, integrated anticheat, admin tools, voice chat)
+description: Server-side integration for the Haikyo Minecraft Client (module rules, client queries with the player's consent, server mods, voice chat)
 authors:
   - Haikyo Project Contributors
 website: https://haikyo.conquister.net
 softdepend:
-  - GrimAC
-  - Vulcan
   - voicechat
   - LuckPerms
 
 commands:
   haikyo:
-    description: Manage Haikyo client integration, player trust status, admin tools, voice moderation, and pardons.
-    usage: /haikyo <status [player] | info <player> | hwid <player> | screenshot <player> | voice <mute|unmute|forcemute> <player> | pardon <player> | suspect <player> [reason] | reload | rules <player> | lod <pregen|purge|status|cancel> <world> [radius] | map <marker|area> <add|remove|list> | map accept <id> | replay optout>
+    description: Haikyo client status, queries, module rules, server mods and voice moderation.
+    usage: /haikyo <status [player] | info <player> | dlls <player> | hwid <player> | screenshot <player> | voice <mute|unmute|forcemute> <player> | reload | rules <player> | lod <pregen|purge|status|cancel> <world> [radius] | map <marker|area> <add|remove|list> | map accept <id> | replay optout>
 
 permissions:
   haikyo.admin:
@@ -24,32 +22,32 @@ permissions:
     default: op
     children:
       haikyo.command.status: true
-      haikyo.command.pardon: true
-      haikyo.command.suspect: true
       haikyo.command.reload: true
       haikyo.admin.info: true
+      haikyo.admin.dlls: true
+      haikyo.admin.hwid: true
       haikyo.admin.screenshot: true
       haikyo.admin.voice: true
       haikyo.command.rules: true
       haikyo.command.lod: true
       haikyo.command.map: true
   haikyo.command.status:
-    description: View Haikyo client and attestation status of online players.
-    default: op
-  haikyo.command.pardon:
-    description: Remove a player from requires-haikyo.json.
-    default: op
-  haikyo.command.suspect:
-    description: Mark a player as SUSPECT and optionally require attested Haikyo.
+    description: See who uses Haikyo and what each player allowed or declined.
     default: op
   haikyo.command.reload:
     description: Reload Haikyo configuration and mod rules.
     default: op
   haikyo.admin.info:
-    description: Inspect client environment info and salted per-server HWID (/haikyo info, /haikyo hwid).
+    description: Ask a client for game and PC info (/haikyo info).
+    default: op
+  haikyo.admin.dlls:
+    description: Ask a client for the libraries loaded in the game (/haikyo dlls).
+    default: op
+  haikyo.admin.hwid:
+    description: Ask a client for its hardware id for this server (/haikyo hwid).
     default: op
   haikyo.admin.screenshot:
-    description: Request an in-game screenshot with mandatory player HUD notification (/haikyo screenshot).
+    description: Ask a client for a screenshot of the game; the player sees a notice (/haikyo screenshot).
     default: op
   haikyo.admin.voice:
     description: Moderate Simple Voice Chat players via Haikyo (/haikyo voice).

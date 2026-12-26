@@ -18,7 +18,7 @@
 package dev.haikyo.paper.permissions;
 
 import dev.haikyo.core.permissions.HaikyoContextData;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 import dev.haikyo.paper.compat.PlatformScheduler;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -31,20 +31,20 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Built-in extra permission manager for {@code permissions.on-haikyo} and
- * {@code permissions.on-attested} in {@code config.yml} (works without LuckPerms).
+ * Built-in extra permission manager for {@code permissions.on-haikyo} in {@code config.yml} (works
+ * without LuckPerms).
  *
  * <p>100% Folia-safe: all {@link PermissionAttachment} mutations run on
  * {@code player.getScheduler()}, NEVER {@code Bukkit.getScheduler()}.</p>
  */
 public final class HaikyoPermissionManager {
     private final Plugin plugin;
-    private final TrustManager trustManager;
+    private final HaikyoSessions sessions;
     private final ConcurrentHashMap<UUID, PermissionAttachment> attachments = new ConcurrentHashMap<>();
 
-    public HaikyoPermissionManager(Plugin plugin, TrustManager trustManager) {
+    public HaikyoPermissionManager(Plugin plugin, HaikyoSessions sessions) {
         this.plugin = plugin;
-        this.trustManager = trustManager;
+        this.sessions = sessions;
     }
 
     /**
@@ -56,8 +56,8 @@ public final class HaikyoPermissionManager {
             return;
         }
         Set<String> desired = HaikyoContextData.grantedPermissionsFor(
-                trustManager.getPlayerSession(playerId),
-                trustManager.config().permissions()
+                sessions.getPlayerSession(playerId),
+                sessions.config().permissions()
         );
         PlatformScheduler.runForPlayer(plugin, player, () -> applyOnEntityThread(player, desired));
     }

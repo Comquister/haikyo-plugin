@@ -17,8 +17,6 @@
  */
 package dev.haikyo.core.mods;
 
-import dev.haikyo.core.util.Java8Compat;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -28,33 +26,16 @@ import java.util.Map;
 
 /**
  * Parameter tables of the v2 server-supported mods ({@code jei}, {@code map}, {@code replay},
- * {@code lod}) from {@code docs/servidor-mods-v2.md}: defaults, typed access to effective params,
- * the {@code fair_play} expansion and the integrity-report audit.
+ * {@code lod}) from {@code docs/servidor-mods-v2.md}: defaults, typed access to effective params
+ * and the {@code fair_play} expansion.
  */
 public final class ModsV2Params {
     public static final String JEI = "jei";
     public static final String MAP = "map";
     public static final String REPLAY = "replay";
     public static final String LOD = "lod";
-    public static final List<String> MOD_IDS = Java8Compat.listOf(JEI, MAP, REPLAY, LOD);
 
     private static final Map<String, Map<String, Object>> DEFAULTS = new LinkedHashMap<String, Map<String, Object>>();
-
-    /** Ordered enum params: a reported value ranked above the allowed one is a violation. */
-    private static final Map<String, List<String>> RANKED = new LinkedHashMap<String, List<String>>();
-
-    /** Numeric params where {@code 0} means "unlimited". */
-    private static final List<String> ZERO_UNLIMITED = Java8Compat.listOf(
-            "map.max_waypoints", "map.max_map_blocks", "replay.max_minutes",
-            "replay.free_camera_radius", "lod.max_distance");
-
-    /** Boolean params the server may force ON (reporting false while the rule says true is a violation). */
-    private static final List<String> MUST_BE_TRUE = Java8Compat.listOf(
-            "map.fair_play", "replay.notify", "replay.anonymize");
-
-    /** Params that are lists or otherwise not audited. */
-    private static final List<String> NOT_AUDITED = Java8Compat.listOf(
-            "jei.hidden_items", "replay.worlds");
 
     static {
         Map<String, Object> jei = new LinkedHashMap<String, Object>();
@@ -106,17 +87,9 @@ public final class ModsV2Params {
         lod.put("server_radius", Long.valueOf(128));
         lod.put("shaders_shadow", Boolean.TRUE);
         DEFAULTS.put(LOD, Collections.unmodifiableMap(lod));
-
-        RANKED.put("jei.cheat", Java8Compat.listOf("off", "creative", "server"));
-        RANKED.put("map.teleport", Java8Compat.listOf("off", "command", "server"));
-        RANKED.put("replay.voice", Java8Compat.listOf("off", "self", "all"));
     }
 
     private ModsV2Params() {
-    }
-
-    public static boolean isV2Mod(String modId) {
-        return DEFAULTS.containsKey(modId);
     }
 
     public static Map<String, Object> defaults(String modId) {
@@ -203,96 +176,5 @@ public final class ModsV2Params {
             out.put("nether_roof", Boolean.FALSE);
         }
         return out;
-    }
-
-    /**
-     * Audits one reported v2 mod state against the effective rule.
-     *
-     * @return human-readable violations as {@code [paramKeyOrEmpty, detail]} pairs
-     */
-    public static List<String[]> audit(String modId, ModRule rule, boolean reportedEnabled, Map<String, Object> reported) {
-        List<String[]> out = new ArrayList<String[]>();
-        if (rule == null || !reportedEnabled) {
-            return out;
-        }
-        if (rule.action() == ModRule.Action.BLOCK) {
-            out.add(new String[]{"", "Blocked mod '" + modId + "' reported enabled"});
-            return out;
-        }
-        Map<String, Object> allowed = new LinkedHashMap<String, Object>(defaults(modId));
-        allowed.putAll(rule.params());
-        if (MAP.equals(modId)) {
-            allowed = expandFairPlay(allowed);
-        }
-        if (reported == null) {
-            return out;
-        }
-        for (Map.Entry<String, Object> e : reported.entrySet()) {
-            String key = e.getKey();
-            String qualified = modId + "." + key;
-            if (NOT_AUDITED.contains(qualified) || !allowed.containsKey(key)) {
-                continue;
-            }
-            Object lim = allowed.get(key);
-            Object rep = e.getValue();
-            String err = check(qualified, key, lim, rep);
-            if (err != null) {
-                out.add(new String[]{key, err});
-            }
-        }
-        return out;
-    }
-
-    private static String check(String qualified, String key, Object lim, Object rep) {
-        if (rep == null || lim == null) {
-            return null;
-        }
-        List<String> ranks = RANKED.get(qualified);
-        if (ranks != null) {
-            int l = ranks.indexOf(lim.toString().trim().toLowerCase(Locale.ROOT));
-            int r = ranks.indexOf(rep.toString().trim().toLowerCase(Locale.ROOT));
-            if (r < 0) {
-                return "Param '" + key + "' has unknown value '" + rep + "'";
-            }
-            if (l >= 0 && r > l) {
-                return "Param '" + key + "' value '" + rep + "' exceeds server limit '" + lim + "'";
-            }
-            return null;
-        }
-        if (lim instanceof Boolean) {
-            boolean lb = ((Boolean) lim).booleanValue();
-            if (!(rep instanceof Boolean)) {
-                return null;
-            }
-            boolean rb = ((Boolean) rep).booleanValue();
-            if (MUST_BE_TRUE.contains(qualified)) {
-                return lb && !rb ? "Param '" + key + "' disabled despite server requiring it" : null;
-            }
-            return !lb && rb ? "Boolean param '" + key + "' enabled despite server limit false" : null;
-        }
-        if (lim instanceof Number) {
-            if (!(rep instanceof Number)) {
-                return null;
-            }
-            double l = ((Number) lim).doubleValue();
-            double r = ((Number) rep).doubleValue();
-            if (ZERO_UNLIMITED.contains(qualified)) {
-                if (l <= 0) {
-                    return null;
-                }
-                if (r <= 0 || r > l + 1e-6) {
-                    return "Param '" + key + "' value " + fmt(r) + " exceeds server limit " + fmt(l);
-                }
-                return null;
-            }
-            if (r > l + 1e-6) {
-                return "Param '" + key + "' value " + fmt(r) + " exceeds server limit " + fmt(l);
-            }
-        }
-        return null;
-    }
-
-    private static String fmt(double d) {
-        return d == Math.rint(d) ? Long.toString((long) d) : Double.toString(d);
     }
 }

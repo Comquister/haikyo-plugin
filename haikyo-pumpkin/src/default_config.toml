@@ -1,0 +1,38 @@
+# Haikyo para PumpkinMC. As mudanças valem depois de reiniciar o servidor.
+
+# "standalone", "proxy" ou "backend" (atrás de um proxy com o plugin do Haikyo).
+server_role = "standalone"
+# Nome deste servidor na tela de autorização do jogador.
+server_id = "pumpkin-server"
+
+# true: expulsa quem não se apresentar como Haikyo dentro do prazo (no mínimo 3 s). O protocolo é aberto e não prova
+# qual cliente é.
+require_haikyo = false
+hello_timeout_secs = 15
+kick_message = "Este servidor pede o Haikyo Client (https://haikyo.conquister.net)"
+
+# true: expulsa quem recusar algum dos consent_scopes. Quem ainda não respondeu continua no servidor.
+require_consent = false
+consent_kick_message = "Este servidor pede autorização para as consultas do Haikyo. Entre de novo e aceite na tela do cliente."
+
+# O que o servidor quer consultar. O jogador autoriza cada item e pode revogar no menu do Haikyo.
+#   version      versão do cliente
+#   game         /haikyo info: versão, módulos, opções, packs e shaders
+#   environment  /haikyo info: peças do PC; /haikyo hwid: identificador
+#   libraries    /haikyo dlls: DLLs carregadas no jogo
+#   screenshot   /haikyo screenshot: print do jogo
+consent_scopes = ["game", "environment", "libraries", "screenshot"]
+
+# Misturado ao identificador do PC. Vazio usa o server_id.
+hwid_salt = ""
+# Prazo para o cliente responder a uma consulta (1 a 300 s).
+query_timeout_secs = 30
+# Tempo até apagar cada print da pasta screens.
+screenshot_ttl_secs = 3600
+
+# Módulos que o servidor desliga ("block") ou limita ("limit"). O id é o do cartão no menu do Haikyo.
+# [rules.zoom]
+# action = "limit"
+# params = { max_factor = 2.0 }
+# reason = "Limite de PvP"
+[rules]

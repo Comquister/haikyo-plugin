@@ -22,21 +22,23 @@ import dev.haikyo.core.util.Java8Compat;
 import java.util.List;
 
 /**
- * Locked v1 channel names, wire limits, and packet type IDs for the {@code haikyo:*} protocol.
+ * Channel names, wire limits and packet types of the {@code haikyo:*} protocol (docs/protocol.md).
+ *
+ * <p>Retired, never to be reused: channels {@code attest}, {@code ac} and {@code link}, and the
+ * {@code haikyo:admin} packet types {@code 0x02} and {@code 0x03}.</p>
  */
 public final class HaikyoChannels {
     public static final int PROTOCOL_VERSION = 1;
+    /** {@code haikyo:admin} version that answers every query. Version 1 only answers screenshots. */
+    public static final int ADMIN_VERSION = 2;
 
     public static final String CONTROL = "haikyo:control";
-    public static final String ATTEST = "haikyo:attest";
     public static final String MODS = "haikyo:mods";
     public static final String MOD_PREFIX = "haikyo:mod/";
-    public static final String AC = "haikyo:ac";
     public static final String ADMIN = "haikyo:admin";
     public static final String VOICE = "haikyo:voice";
-    public static final String LINK = "haikyo:link";
 
-    public static final List<String> CORE_CHANNELS = Java8Compat.listOf(CONTROL, ATTEST, MODS, AC, ADMIN, VOICE);
+    public static final List<String> CORE_CHANNELS = Java8Compat.listOf(CONTROL, MODS, ADMIN, VOICE);
 
     // Wire framing constants
     public static final byte MAGIC_0 = 'H';
@@ -57,34 +59,19 @@ public final class HaikyoChannels {
     public static final int PKT_CONTROL_HELLO = 0x01;
     public static final int PKT_CONTROL_HELLO_ACK = 0x02;
 
-    // haikyo:attest packet types
-    public static final int PKT_ATTEST_CHALLENGE = 0x01;
-    public static final int PKT_ATTEST_RESPONSE = 0x02;
-    public static final int PKT_ATTEST_RESULT = 0x03;
-    public static final int PKT_ATTEST_INTEGRITY_REPORT = 0x04;
-
     // haikyo:mods packet types
     public static final int PKT_MODS_RULES = 0x01;
 
     // haikyo:mod/<id> packet types
     public static final int PKT_MOD_OPAQUE = 0x01;
 
-    // haikyo:ac packet types
-    public static final int PKT_AC_INPUTS = 0x01;
-
     // haikyo:admin packet types
     public static final int PKT_ADMIN_REQUEST = 0x01;
-    public static final int PKT_ADMIN_INFO_RESPONSE = 0x02;
-    public static final int PKT_ADMIN_HWID_RESPONSE = 0x03;
     public static final int PKT_ADMIN_SCREENSHOT_RESPONSE = 0x04;
+    public static final int PKT_ADMIN_QUERY_RESPONSE = 0x05;
 
     // haikyo:voice packet types
     public static final int PKT_VOICE_CONFIG = 0x01;
-
-    // haikyo:link packet types (proxy <-> backend)
-    public static final int PKT_LINK_SESSION = 0x01;
-    public static final int PKT_LINK_REQUEST = 0x02;
-    public static final int PKT_LINK_REQUIRE_SYNC = 0x03;
 
     private HaikyoChannels() {
     }

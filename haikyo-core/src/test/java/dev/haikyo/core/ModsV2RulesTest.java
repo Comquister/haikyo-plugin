@@ -20,19 +20,15 @@ package dev.haikyo.core;
 import dev.haikyo.core.config.HaikyoConfig;
 import dev.haikyo.core.mods.EffectiveRuleResolver;
 import dev.haikyo.core.mods.ModRule;
-import dev.haikyo.core.mods.ModRuleEngine;
 import dev.haikyo.core.mods.ModRulesConfig;
 import dev.haikyo.core.mods.ModsV2Config;
-import dev.haikyo.core.mods.ModsV2Params;
 import dev.haikyo.core.protocol.ProtocolMessages;
 import dev.haikyo.core.protocol.HaikyoChannels;
 import dev.haikyo.core.protocol.WireFrame;
-import dev.haikyo.core.store.RequiresHaikyoStore;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
+import dev.haikyo.core.session.ServerRole;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.UUID;
@@ -40,7 +36,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import java.util.Arrays;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -243,88 +238,19 @@ class ModsV2RulesTest {
         assertEquals(512, v2.lod().pregenerateRadius());
     }
 
-    // ------------------------------------------------------------------ audit
-
-    private static Map<String, Object> params(Object... kv) {
-        Map<String, Object> m = new LinkedHashMap<String, Object>();
-        for (int i = 0; i < kv.length; i += 2) {
-            m.put((String) kv[i], kv[i + 1]);
-        }
-        return m;
-    }
-
     @Test
-    void auditRankedEnums() {
-        ModRule creative = ModRule.limit(params("cheat", "creative"), null);
-        assertTrue(ModsV2Params.audit("jei", creative, true, params("cheat", "creative")).isEmpty());
-        assertTrue(ModsV2Params.audit("jei", creative, true, params("cheat", "off")).isEmpty());
-        List<String[]> v = ModsV2Params.audit("jei", creative, true, params("cheat", "server"));
-        assertEquals(1, v.size());
-        assertEquals("cheat", v.get(0)[0]);
-        assertEquals(1, ModsV2Params.audit("map", ModRule.allow(), true, params("teleport", "server")).size(),
-                "default map.teleport is below server");
-        assertEquals(1, ModsV2Params.audit("replay", ModRule.limit(params("voice", "self"), null), true,
-                params("voice", "all")).size());
-    }
-
-    @Test
-    void auditBooleansNumbersAndMustBeTrue() {
-        ModRule lod = ModRule.limit(params("server", false, "max_distance", 256L), null);
-        assertEquals(1, ModsV2Params.audit("lod", lod, true, params("max_distance", 512L)).size());
-        assertTrue(ModsV2Params.audit("lod", lod, true, params("max_distance", 128L)).isEmpty());
-        ModRule unlimited = ModRule.limit(params("max_distance", 0L), null);
-        assertTrue(ModsV2Params.audit("lod", unlimited, true, params("max_distance", 99999L)).isEmpty());
-        ModRule waypoints = ModRule.limit(params("max_waypoints", 10L), null);
-        assertEquals(1, ModsV2Params.audit("map", waypoints, true, params("max_waypoints", 0L)).size(),
-                "0 = unlimited exceeds a finite limit");
-
-        ModRule notify = ModRule.limit(params("notify", true), null);
-        assertEquals(1, ModsV2Params.audit("replay", notify, true, params("notify", false)).size());
-        assertTrue(ModsV2Params.audit("replay", ModRule.limit(params("notify", false), null), true,
-                params("notify", true)).isEmpty());
-
-        ModRule fair = ModRule.limit(params("fair_play", true, "cave_mode", true), null);
-        List<String[]> v = ModsV2Params.audit("map", fair, true, params("cave_mode", true, "fair_play", true));
-        assertEquals(1, v.size(), "fair_play expands cave_mode to false");
-        assertEquals("cave_mode", v.get(0)[0]);
-
-        assertTrue(ModsV2Params.audit("jei", ModRule.allow(), true,
-                params("hidden_items", Arrays.asList("x"))).isEmpty(), "hidden_items is not audited");
-        assertEquals(1, ModsV2Params.audit("lod", ModRule.block("no"), true, params()).size());
-        assertTrue(ModsV2Params.audit("lod", ModRule.block("no"), false, params()).isEmpty());
-    }
-
-    @Test
-    void ruleEngineVerifyUsesV2AuditCodes() {
-        Map<String, ModRule> rules = new LinkedHashMap<String, ModRule>();
-        rules.put("jei", ModRule.limit(params("cheat", "creative"), null));
-        rules.put("replay", ModRule.block("x"));
-        Map<String, ProtocolMessages.ReportedModState> reported = new LinkedHashMap<String, ProtocolMessages.ReportedModState>();
-        reported.put("jei", new ProtocolMessages.ReportedModState(true, params("cheat", "server")));
-        reported.put("replay", new ProtocolMessages.ReportedModState(true, params()));
-        List<ModRuleEngine.ModViolation> v = ModRuleEngine.verify(rules, reported);
-        Set<String> codes = new HashSet<String>();
-        for (ModRuleEngine.ModViolation mv : v) {
-            codes.add(mv.code());
-        }
-        assertTrue(codes.contains("mod_rule_violation:jei:cheat"), codes.toString());
-        assertTrue(codes.contains("mod_rule_violation:replay"), codes.toString());
-    }
-
-    @Test
-    void trustManagerSendsPerPlayerRulesAndResendsOnlyOnChange(@TempDir Path dir) {
+    void sendsPerPlayerRulesAndResendsOnlyOnChange() {
         List<byte[]> modsPackets = new ArrayList<byte[]>();
-        TrustManager tm = new TrustManager(HaikyoConfig.fromYaml(SPEC_EXAMPLE), TrustManager.ServerRole.STANDALONE,
-                "0.1.0", new RequiresHaikyoStore(dir.resolve("req.json")),
+        HaikyoSessions sessions = new HaikyoSessions(HaikyoConfig.fromYaml(SPEC_EXAMPLE), ServerRole.STANDALONE, "0.6.0",
                 (p, c, d) -> {
                     if (HaikyoChannels.MODS.equals(c)) {
                         modsPackets.add(d);
                     }
                     return true;
-                }, null, null, Clock.systemUTC(), () -> 0.5);
+                }, null, null, Clock.systemUTC());
         AtomicReference<String> world = new AtomicReference<String>("world");
         Set<String> perms = new HashSet<String>();
-        tm.setEffectiveRulesResolver(id -> EffectiveRuleResolver.resolve(tm.config().modRulesConfig(),
+        sessions.setEffectiveRulesResolver(id -> EffectiveRuleResolver.resolve(sessions.config().modRulesConfig(),
                 new EffectiveRuleResolver.PlayerContext() {
                     @Override
                     public String world() {
@@ -337,25 +263,25 @@ class ModsV2RulesTest {
                     }
                 }));
         List<UUID> changed = new ArrayList<UUID>();
-        tm.addRulesListener((id, rules) -> changed.add(id));
+        sessions.addRulesListener((id, rules) -> changed.add(id));
         UUID player = UUID.randomUUID();
-        tm.onPlayerJoin(player, "Alice");
+        sessions.onPlayerJoin(player, "Alice");
         ProtocolMessages.HelloAck ack = new ProtocolMessages.HelloAck(1, "v2026.11.22", "release",
-                new LinkedHashMap<String, Integer>(), new ArrayList<String>(), new ArrayList<String>());
-        tm.handleClientMessage(player, HaikyoChannels.CONTROL,
+                Map.of(), List.of(), List.of(), List.of(), List.of());
+        sessions.handleClientMessage(player, HaikyoChannels.CONTROL,
                 WireFrame.encodeUnfragmented(HaikyoChannels.PKT_CONTROL_HELLO_ACK, ack.encodeJson()));
-        assertTrue(tm.isHaikyoClient(player));
+        assertTrue(sessions.isHaikyoClient(player));
         int afterHandshake = modsPackets.size();
         assertTrue(afterHandshake >= 1);
-        assertEquals(Boolean.FALSE, tm.lastSentRules(player).get().get("lod").params().get("server"));
+        assertEquals(Boolean.FALSE, sessions.lastSentRules(player).get().get("lod").params().get("server"));
 
-        assertFalse(tm.refreshModRules(player), "unchanged rules are not re-sent");
+        assertFalse(sessions.refreshModRules(player), "unchanged rules are not re-sent");
         perms.add("haikyo.tier.vip");
-        assertTrue(tm.refreshModRules(player), "permission change re-sends");
-        assertEquals(Boolean.TRUE, tm.lastSentRules(player).get().get("lod").params().get("server"));
+        assertTrue(sessions.refreshModRules(player), "permission change re-sends");
+        assertEquals(Boolean.TRUE, sessions.lastSentRules(player).get().get("lod").params().get("server"));
         world.set("world_pvp");
-        assertTrue(tm.refreshModRules(player), "world change re-sends");
-        assertEquals(ModRule.Action.BLOCK, tm.effectiveRules(player).get("replay").action());
+        assertTrue(sessions.refreshModRules(player), "world change re-sends");
+        assertEquals(ModRule.Action.BLOCK, sessions.effectiveRules(player).get("replay").action());
         assertEquals(afterHandshake + 2, modsPackets.size());
         assertTrue(changed.size() >= 3);
     }

@@ -17,9 +17,8 @@
  */
 package dev.haikyo.paper.permissions;
 
-import dev.haikyo.api.TrustLevel;
 import dev.haikyo.core.permissions.HaikyoContextData;
-import dev.haikyo.core.trust.TrustManager;
+import dev.haikyo.core.session.HaikyoSessions;
 import net.luckperms.api.LuckPerms;
 import net.luckperms.api.LuckPermsProvider;
 import net.luckperms.api.context.ContextCalculator;
@@ -51,20 +50,20 @@ public final class LuckPermsHook {
     private LuckPermsHook() {
     }
 
-    public static Handle tryRegister(TrustManager trustManager, Logger logger) {
-        return tryRegister(trustManager, logger, null);
+    public static Handle tryRegister(HaikyoSessions sessions, Logger logger) {
+        return tryRegister(sessions, logger, null);
     }
 
     /**
      * Registers the context calculator and, when {@code plugin} is given, re-sends per-player
      * {@code mods_rules} whenever LuckPerms recalculates a user's permissions (tier changes).
      */
-    public static Handle tryRegister(TrustManager trustManager, Logger logger, org.bukkit.plugin.Plugin plugin) {
+    public static Handle tryRegister(HaikyoSessions sessions, Logger logger, org.bukkit.plugin.Plugin plugin) {
         if (!Bukkit.getPluginManager().isPluginEnabled("LuckPerms")) {
             return null;
         }
         try {
-            return Registrar.register(trustManager, plugin);
+            return Registrar.register(sessions, plugin);
         } catch (Throwable t) {
             logger.fine("LuckPerms API unavailable: " + t.getMessage());
             return null;
@@ -72,16 +71,16 @@ public final class LuckPermsHook {
     }
 
     private static final class Registrar {
-        static Handle register(TrustManager trustManager, org.bukkit.plugin.Plugin plugin) {
+        static Handle register(HaikyoSessions sessions, org.bukkit.plugin.Plugin plugin) {
             LuckPerms lp = LuckPermsProvider.get();
-            CalculatorImpl calc = new CalculatorImpl(trustManager);
+            CalculatorImpl calc = new CalculatorImpl(sessions);
             lp.getContextManager().registerCalculator(calc);
             final EventSubscription<UserDataRecalculateEvent> sub = plugin == null ? null
                     : lp.getEventBus().subscribe(plugin, UserDataRecalculateEvent.class, e -> {
                         try {
                             UUID id = e.getUser().getUniqueId();
                             if (Bukkit.getPlayer(id) != null) {
-                                trustManager.refreshModRules(id);
+                                sessions.refreshModRules(id);
                             }
                         } catch (RuntimeException ignored) {
                         }
@@ -113,16 +112,16 @@ public final class LuckPermsHook {
     }
 
     private static final class CalculatorImpl implements ContextCalculator<Player> {
-        private final TrustManager trustManager;
+        private final HaikyoSessions sessions;
 
-        CalculatorImpl(TrustManager trustManager) {
-            this.trustManager = trustManager;
+        CalculatorImpl(HaikyoSessions sessions) {
+            this.sessions = sessions;
         }
 
         @Override
         public void calculate(Player target, ContextConsumer consumer) {
             Map<String, String> contexts = HaikyoContextData.contextsFor(
-                    trustManager.getPlayerSession(target.getUniqueId())
+                    sessions.getPlayerSession(target.getUniqueId())
             );
             for (Map.Entry<String, String> e : contexts.entrySet()) {
                 consumer.accept(e.getKey(), e.getValue());
@@ -134,11 +133,6 @@ public final class LuckPermsHook {
             ImmutableContextSet.Builder b = ImmutableContextSet.builder();
             b.add(HaikyoContextData.KEY_CLIENT, "true");
             b.add(HaikyoContextData.KEY_CLIENT, "false");
-            b.add(HaikyoContextData.KEY_ATTESTED, "true");
-            b.add(HaikyoContextData.KEY_ATTESTED, "false");
-            for (TrustLevel lvl : TrustLevel.values()) {
-                b.add(HaikyoContextData.KEY_TRUST, lvl.wireName());
-            }
             b.add(HaikyoContextData.KEY_CHANNEL, "stable");
             b.add(HaikyoContextData.KEY_CHANNEL, "release");
             b.add(HaikyoContextData.KEY_CHANNEL, "beta");

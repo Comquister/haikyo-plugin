@@ -17,128 +17,88 @@
  */
 package dev.haikyo.api;
 
+import dev.haikyo.api.query.GameInfo;
+import dev.haikyo.api.query.LibrariesInfo;
+import dev.haikyo.api.query.QueryResult;
+import dev.haikyo.api.query.Screenshot;
+import dev.haikyo.api.query.SystemInfo;
+
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
- * Public service API exposed by the Haikyo server plugin for third-party plugins, anticheats,
- * and server mods. Obtainable via Bukkit's {@code ServicesManager} or {@link HaikyoApiProvider#get()}.
+ * Public API of the Haikyo server plugin. Get it from Bukkit's {@code ServicesManager} or from
+ * {@link HaikyoApiProvider#get()}.
+ *
+ * <p><b>Queries.</b> Every {@code query*} method and {@link #takeScreenshot} returns a future that
+ * always completes normally, within about 30 seconds, with a {@link QueryResult} that says what
+ * happened. It may complete on any thread: go back to your own scheduler before touching the game.
+ * {@code requestedBy} (a staff member or your plugin's name) is written to {@code audit.log}.</p>
+ *
+ * <p>The client only informs. A modified client can lie, so treat answers as hints.</p>
  */
 public interface HaikyoApi {
 
     /**
-     * Registers a server-side endpoint for the Haikyo mod channel {@code haikyo:mod/<modId>}.
+     * Registers a server-side endpoint for the mod channel {@code haikyo:mod/<modId>}.
      *
-     * @param modId   lowercase mod identifier (e.g. {@code "waypoints"})
-     * @param version protocol capability version advertised as {@code <modId>@<version>} in {@code hello}
-     * @param handler callback invoked when a client sends bytes on this mod channel
+     * @param modId   lowercase mod id (for example {@code "waypoints"})
+     * @param version capability version announced as {@code <modId>@<version>} in {@code hello}
+     * @param handler called when a client sends bytes on this channel
      */
     void registerModEndpoint(String modId, String version, ModMessageHandler handler);
 
-    /**
-     * Unregisters a previously registered mod endpoint.
-     */
+    /** Unregisters a mod endpoint. */
     void unregisterModEndpoint(String modId);
 
     /**
-     * Sends an opaque payload to a connected Haikyo client on {@code haikyo:mod/<modId>}.
-     * Framing and fragmentation are handled automatically by the Haikyo plugin core.
+     * Sends opaque bytes to a Haikyo client on {@code haikyo:mod/<modId>}. Framing and fragmentation
+     * are done for you.
      *
-     * @return {@code true} if the payload was accepted for delivery, {@code false} if the player is offline
-     *         or does not have a Haikyo session supporting the mod channel
+     * @return {@code false} if the player is offline or does not use Haikyo
      */
     boolean sendToPlayer(UUID playerId, String modId, byte[] payload);
 
-    /**
-     * Returns the current {@link TrustLevel} for the given player (defaults to {@link TrustLevel#NONE}).
-     */
-    TrustLevel getTrustLevel(UUID playerId);
-
-    /**
-     * Returns whether the given player completed the Haikyo protocol handshake.
-     */
+    /** Whether the player's client answered the Haikyo handshake. */
     boolean isHaikyoClient(UUID playerId);
 
-    /**
-     * Returns whether the player currently holds {@link TrustLevel#ATTESTED}.
-     */
-    boolean isAttested(UUID playerId);
-
-    /**
-     * Returns an immutable snapshot of the player's Haikyo session, if online.
-     */
+    /** Snapshot of the player's session: version, consented and declined scopes, available queries. */
     Optional<PlayerSession> getPlayerSession(UUID playerId);
 
-    /**
-     * Returns the most recent verified {@link IntegritySnapshot} received for the player, if any.
-     */
-    Optional<IntegritySnapshot> getLastIntegritySnapshot(UUID playerId);
+    /** Asks for version, modules, options, key binds, packs and shaders. Needs the {@code game} scope. */
+    CompletableFuture<QueryResult<GameInfo>> queryGame(UUID playerId, String requestedBy);
+
+    /** Asks for the PC parts and the per-server hardware id. Needs the {@code environment} scope. */
+    CompletableFuture<QueryResult<SystemInfo>> querySystem(UUID playerId, String requestedBy);
+
+    /** Asks for the libraries loaded in the game process. Needs the {@code libraries} scope. */
+    CompletableFuture<QueryResult<LibrariesInfo>> queryLibraries(UUID playerId, String requestedBy);
 
     /**
-     * Registers a listener for {@link TrustChangeEvent} notifications.
+     * Asks for one frame of the game, with the size and quality of {@code admin.screenshot}. The
+     * player always sees a notice. Needs the {@code screenshot} scope.
      */
-    void addTrustChangeListener(TrustChangeListener listener);
+    CompletableFuture<QueryResult<Screenshot>> takeScreenshot(UUID playerId, String requestedBy);
 
     /**
-     * Unregisters a {@link TrustChangeListener}.
-     */
-    void removeTrustChangeListener(TrustChangeListener listener);
-
-    /**
-     * Registers a listener for {@link ModSignalEvent} notifications.
-     */
-    void addModSignalListener(ModSignalListener listener);
-
-    /**
-     * Unregisters a {@link ModSignalListener}.
-     */
-    void removeModSignalListener(ModSignalListener listener);
-
-    /**
-     * Registers a listener invoked whenever a verified {@code integrity_report} arrives.
-     */
-    void registerIntegrityListener(IntegrityReportListener listener);
-
-    /**
-     * Unregisters an {@link IntegrityReportListener}.
-     */
-    void unregisterIntegrityListener(IntegrityReportListener listener);
-
-    /**
-     * Marks an online player as {@link TrustLevel#SUSPECT} with an explanatory reason.
+     * Turns a client module off for one player, on top of the rules of {@code config.yml}. Kept in
+     * memory only: it ends with {@link #unblockModule}, when the player leaves or when the server stops.
      *
-     * @return {@code true} if the player session existed and was marked suspect
+     * @param moduleId module id, with or without the {@code haikyo.} or {@code extra.} prefix
+     * @param reason   shown to the player in the client's menu; may be {@code null}
+     * @return {@code false} if the player is offline, the id is invalid or this is a proxy
      */
-    boolean markSuspect(UUID playerId, String reason);
+    boolean blockModule(UUID playerId, String moduleId, String reason);
 
     /**
-     * Records a custom signal emitted by a third-party plugin and transitions the player to {@link TrustLevel#SUSPECT}.
+     * Removes a block made with {@link #blockModule}. The rules of {@code config.yml} apply again.
      *
-     * @param playerId     target online player UUID
-     * @param sourcePlugin name/identifier of the calling plugin (e.g. {@code "MyAnticheat"})
-     * @param signalName   concise signal identifier (e.g. {@code "invalid_reach_sample"})
+     * @return {@code true} if there was such a block
      */
-    void addExternalSignal(UUID playerId, String sourcePlugin, String signalName);
+    boolean unblockModule(UUID playerId, String moduleId);
 
-    /**
-     * Marks a player as {@link TrustLevel#SUSPECT} and promotes them into {@code requires-haikyo.json}
-     * (including signed {@code haikyo:link} {@code 0x03} sync to Velocity when enabled).
-     *
-     * @param playerId     target player UUID
-     * @param sourcePlugin name/identifier of the calling plugin
-     * @param reason       human-readable reason recorded in {@code requires-haikyo.json}
-     */
-    void flagSuspect(UUID playerId, String sourcePlugin, String reason);
-
-    /**
-     * Evaluates whether a third-party anticheat check should be relaxed/cancelled for the player,
-     * honoring the configured check table ({@code always} vs {@code relaxed}), trust level,
-     * unrelaxed sampling fraction, and {@code haikyo:ac} input corroboration.
-     *
-     * @param playerId      target player UUID
-     * @param anticheatName anticheat table name in {@code config.yml} (e.g. {@code "grim"}, {@code "vulcan"}, {@code "generic"}, or custom)
-     * @param checkName     check identifier (e.g. {@code "Simulation"}, {@code "AimA"}, {@code "Reach"})
-     * @return {@code true} if the flag may safely be relaxed/cancelled
-     */
-    boolean shouldRelaxCheck(UUID playerId, String anticheatName, String checkName);
+    /** Ids blocked for this player with {@link #blockModule}, without prefix. */
+    Set<String> blockedModules(UUID playerId);
 }

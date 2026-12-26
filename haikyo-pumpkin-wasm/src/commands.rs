@@ -1,5 +1,5 @@
-use std::sync::{Arc, Mutex};
-use uuid::Uuid;
+use std::sync::Arc;
+use std::time::Instant;
 
 use pumpkin_plugin_api::{
     Server,
@@ -11,11 +11,20 @@ use pumpkin_plugin_api::{
     wit::pumpkin::plugin::text::TextComponent,
 };
 
-use crate::WasmPluginState;
-use crate::session::TrustLevel;
+use crate::state::{QueryCommand, Requester};
+use crate::{Shared, from_wit};
 
-fn extract_string(args: &ConsumedArgs, key: &str) -> Option<String> {
-    match args.get_value(key) {
+/// Exigida pelo `/haikyo` inteiro; cada subcomando pede também a sua.
+pub const PERMISSION: &str = "haikyo-pumpkin:haikyo.admin";
+pub const STATUS_PERMISSION: &str = "haikyo-pumpkin:haikyo.command.status";
+const NO_PERMISSION: &str = "§cVocê não tem permissão para este comando.";
+
+fn say(sender: &CommandSender, text: &str) {
+    sender.send_message(TextComponent::text(&format!("§6[Haikyo]§r {text}")));
+}
+
+fn target_name(args: &ConsumedArgs) -> Option<String> {
+    match args.get_value("target") {
         Arg::Simple(s) | Arg::Msg(s) => Some(s),
         _ => None,
     }
@@ -27,253 +36,109 @@ impl CommandHandler for HaikyoUsageExecutor {
     fn handle(
         &self,
         sender: CommandSender,
-        _server: Server,
-        _args: ConsumedArgs,
+        _: Server,
+        _: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        sender.send_message(TextComponent::text(
-            "§6[Haikyo]§r Uso: §e/haikyo info [jogador]§r | §e/haikyo suspect <jogador> [motivo]§r | §e/haikyo pardon <jogador>",
-        ));
+        say(
+            &sender,
+            "Uso: /haikyo status [jogador] | /haikyo <info|dlls|hwid|screenshot> <jogador>",
+        );
         Ok(1)
     }
 }
 
-struct HaikyoInfoExecutor {
-    state: Arc<Mutex<WasmPluginState>>,
+struct HaikyoStatusExecutor {
+    shared: Arc<Shared>,
     with_target: bool,
 }
 
-impl CommandHandler for HaikyoInfoExecutor {
+impl CommandHandler for HaikyoStatusExecutor {
     fn handle(
         &self,
         sender: CommandSender,
-        _server: Server,
+        server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-
-        if self.with_target {
-            let Some(target) = extract_string(&args, "target") else {
-                sender.send_message(TextComponent::text(
-                    "§c[Haikyo] Jogador alvo não especificado.",
-                ));
-                return Ok(0);
-            };
-            let target_lower = target.to_lowercase();
-            let required = s.required_players.contains(&target_lower);
-
-            if let Some(sess) = s
-                .sessions
-                .values()
-                .find(|sess| sess.username.to_lowercase() == target_lower)
-            {
-                let version = sess
-                    .client_version
-                    .as_deref()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or("-");
-                let channel = sess
-                    .channel
-                    .as_deref()
-                    .filter(|c| !c.is_empty())
-                    .unwrap_or("-");
-                let msg = format!(
-                    "§6[Haikyo]§r §e{}§r | Haikyo: {} | Trust: {:?} | Versão: {} ({}) | Obrigatório: {}",
-                    sess.username,
-                    if sess.is_haikyo { "§aSim§r" } else { "§cNão§r" },
-                    sess.trust_level,
-                    version,
-                    channel,
-                    if required || s.required_players.contains(&sess.uuid.to_string().to_lowercase()) {
-                        "§eSim§r"
-                    } else {
-                        "Não"
-                    }
-                );
-                sender.send_message(TextComponent::text(&msg));
-            } else {
-                let msg = format!(
-                    "§6[Haikyo]§r Jogador §e{}§r não está online. Obrigatório: {}",
-                    target,
-                    if required { "§eSim§r" } else { "Não" }
-                );
-                sender.send_message(TextComponent::text(&msg));
-            }
-            return Ok(1);
+        if !sender.has_permission(&server, STATUS_PERMISSION) {
+            say(&sender, NO_PERMISSION);
+            return Ok(0);
         }
-
-        let total = s.sessions.len();
-        let haikyo_count = s.sessions.values().filter(|sess| sess.is_haikyo).count();
-        let attested_count = s
-            .sessions
-            .values()
-            .filter(|sess| sess.trust_level == TrustLevel::Attested)
-            .count();
-        let suspect_count = s
-            .sessions
-            .values()
-            .filter(|sess| sess.trust_level == TrustLevel::Suspect)
-            .count();
-
-        let msg = format!(
-            "§6[Haikyo]§r Online: §f{}§r | Haikyo: §a{}§r | Atestados: §b{}§r | Suspeitos: §c{}§r | Obrigatórios: §e{}",
-            total,
-            haikyo_count,
-            attested_count,
-            suspect_count,
-            s.required_players.len()
-        );
-        sender.send_message(TextComponent::text(&msg));
+        let target = self.with_target.then(|| target_name(&args)).flatten();
+        let text = self.shared.state().status(target.as_deref());
+        say(&sender, &text);
         Ok(1)
     }
 }
 
-struct HaikyoSuspectExecutor {
-    state: Arc<Mutex<WasmPluginState>>,
-    with_reason: bool,
+struct HaikyoQueryExecutor {
+    shared: Arc<Shared>,
+    command: QueryCommand,
 }
 
-impl CommandHandler for HaikyoSuspectExecutor {
+impl CommandHandler for HaikyoQueryExecutor {
     fn handle(
         &self,
         sender: CommandSender,
-        _server: Server,
+        server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        let Some(target_name) = extract_string(&args, "target") else {
-            sender.send_message(TextComponent::text(
-                "§c[Haikyo] Jogador alvo não especificado.",
-            ));
+        if !sender.has_permission(&server, self.command.permission()) {
+            say(&sender, NO_PERMISSION);
+            return Ok(0);
+        }
+        let Some(target) = target_name(&args) else {
+            say(&sender, "§cJogador alvo não especificado.");
             return Ok(0);
         };
-
-        let reason = if self.with_reason {
-            extract_string(&args, "reason").unwrap_or_else(|| "manual_suspect".to_string())
-        } else {
-            "manual_suspect".to_string()
-        };
-
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let target_lower = target_name.to_lowercase();
-
-        let found_uuid = s.sessions.iter_mut().find_map(|(uuid, sess)| {
-            if sess.username.to_lowercase() == target_lower {
-                sess.trust_level = TrustLevel::Suspect;
-                Some((*uuid, sess.username.clone()))
-            } else {
-                None
-            }
+        let to = sender.as_player().map_or(Requester::Console, |player| {
+            Requester::Player(from_wit(player.get_id()))
         });
-
-        let (target_uuid, real_name) = match found_uuid {
-            Some((uuid, name)) => (uuid, name),
-            None => (Uuid::nil(), target_name),
-        };
-
-        s.required_players.insert(target_lower);
-        if target_uuid != Uuid::nil() {
-            s.required_players
-                .insert(target_uuid.to_string().to_lowercase());
-        }
-
-        let msg = format!(
-            "§6[Haikyo]§r Jogador §e{}§r marcado como §cSUSPEITO§r ({}).",
-            real_name, reason
+        let result = self.shared.state().start_query(
+            &target,
+            self.command,
+            to,
+            &sender.get_name(),
+            Instant::now(),
         );
-        sender.send_message(TextComponent::text(&msg));
-        Ok(1)
-    }
-}
-
-struct HaikyoPardonExecutor {
-    state: Arc<Mutex<WasmPluginState>>,
-}
-
-impl CommandHandler for HaikyoPardonExecutor {
-    fn handle(
-        &self,
-        sender: CommandSender,
-        _server: Server,
-        args: ConsumedArgs,
-    ) -> Result<i32, CommandError> {
-        let Some(target_name) = extract_string(&args, "target") else {
-            sender.send_message(TextComponent::text(
-                "§c[Haikyo] Jogador alvo não especificado.",
-            ));
-            return Ok(0);
-        };
-
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let target_lower = target_name.to_lowercase();
-
-        s.required_players.remove(&target_lower);
-
-        let found = s.sessions.iter_mut().find_map(|(uuid, sess)| {
-            if sess.username.to_lowercase() == target_lower {
-                sess.trust_level = if sess.attest_token.is_some() {
-                    TrustLevel::Attested
-                } else {
-                    TrustLevel::None
-                };
-                Some((*uuid, sess.username.clone()))
-            } else {
-                None
+        match result {
+            Ok(effects) => {
+                self.shared.apply(&server, effects);
+                say(
+                    &sender,
+                    &format!("Consulta {} enviada para {target}.", self.command.name()),
+                );
+                Ok(1)
             }
-        });
-
-        let real_name = if let Some((uuid, name)) = found {
-            s.required_players
-                .remove(&uuid.to_string().to_lowercase());
-            name
-        } else {
-            target_name
-        };
-
-        let msg = format!("§6[Haikyo]§r Jogador §e{}§r perdoado.", real_name);
-        sender.send_message(TextComponent::text(&msg));
-        Ok(1)
+            Err(why) => {
+                say(&sender, &format!("§c{why}"));
+                Ok(0)
+            }
+        }
     }
 }
 
-pub fn build_haikyo_command(state: Arc<Mutex<WasmPluginState>>) -> Command {
-    Command::new(
+pub fn build_haikyo_command(shared: &Arc<Shared>) -> Command {
+    let target = || CommandNode::argument("target", &ArgumentType::String(StringType::SingleWord));
+    let status = |with_target| HaikyoStatusExecutor {
+        shared: Arc::clone(shared),
+        with_target,
+    };
+    let mut root = Command::new(
         &["haikyo".to_string()],
         "Comandos de administração e consulta do Haikyo Client",
     )
     .execute(HaikyoUsageExecutor)
     .then(
-        CommandNode::literal("info")
-            .execute(HaikyoInfoExecutor {
-                state: Arc::clone(&state),
-                with_target: false,
-            })
-            .then(
-                CommandNode::argument("target", &ArgumentType::String(StringType::SingleWord))
-                    .execute(HaikyoInfoExecutor {
-                        state: Arc::clone(&state),
-                        with_target: true,
-                    }),
-            ),
-    )
-    .then(
-        CommandNode::literal("suspect").then(
-            CommandNode::argument("target", &ArgumentType::String(StringType::SingleWord))
-                .execute(HaikyoSuspectExecutor {
-                    state: Arc::clone(&state),
-                    with_reason: false,
-                })
-                .then(
-                    CommandNode::argument("reason", &ArgumentType::String(StringType::Greedy))
-                        .execute(HaikyoSuspectExecutor {
-                            state: Arc::clone(&state),
-                            with_reason: true,
-                        }),
-                ),
-        ),
-    )
-    .then(
-        CommandNode::literal("pardon").then(
-            CommandNode::argument("target", &ArgumentType::String(StringType::SingleWord))
-                .execute(HaikyoPardonExecutor { state }),
-        ),
-    )
+        CommandNode::literal("status")
+            .execute(status(false))
+            .then(target().execute(status(true))),
+    );
+    for command in QueryCommand::ALL {
+        let query = HaikyoQueryExecutor {
+            shared: Arc::clone(shared),
+            command,
+        };
+        root = root.then(CommandNode::literal(command.name()).then(target().execute(query)));
+    }
+    root
 }
