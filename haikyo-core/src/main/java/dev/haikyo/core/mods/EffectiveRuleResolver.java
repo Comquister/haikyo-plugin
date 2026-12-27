@@ -109,7 +109,61 @@ public final class EffectiveRuleResolver {
             }
             out.put(e.getKey(), r);
         }
+        addScreenRule(out, cfg.screen(), c);
         return Collections.unmodifiableMap(out);
+    }
+
+    /**
+     * Permission node: any screen, anywhere (place, edit, remove). Rule param {@code admin} mirrors it.
+     */
+    public static final String SCREEN_ADMIN = "haikyo.screen.admin";
+    /** Permission node: may place where {@code mods.screen} allows ({@code vip_claim}, {@code vip_world}). */
+    public static final String SCREEN_PLACE = "haikyo.screen.place";
+
+    /**
+     * {@code mods.screen} -> the per-player {@code screen} rule: config defaults of the player's world under any
+     * explicit {@code mods.rules/worlds/tiers} {@code screen} params, then {@code place} resolved for this player
+     * (admin gets {@code admin}; vip modes without {@code haikyo.screen.place} become {@code off}).
+     * An explicit {@code block} rule wins and is left untouched.
+     */
+    private static void addScreenRule(Map<String, ModRule> out, ModsV2Config.ScreenCfg sc, PlayerContext c) {
+        if (sc == null || !sc.enabled()) {
+            return;
+        }
+        ModRule existing = out.get(ModsV2Params.SCREEN);
+        if (existing != null && existing.action() == ModRule.Action.BLOCK) {
+            return;
+        }
+        Map<String, Object> p = new LinkedHashMap<String, Object>();
+        p.put("place", sc.placeFor(c.world(), c.worldKey()));
+        p.put("max_per_player", Long.valueOf(sc.maxPerPlayer()));
+        p.put("max_w", Long.valueOf(sc.maxW()));
+        p.put("max_h", Long.valueOf(sc.maxH()));
+        p.put("range", Long.valueOf(sc.range()));
+        p.put("domains", new java.util.ArrayList<Object>(sc.domains()));
+        if (existing != null) {
+            p.putAll(existing.params());
+        }
+        boolean admin = has(c, SCREEN_ADMIN);
+        String mode = ModsV2Params.string(p, "place");
+        if (admin) {
+            mode = "admin";
+        } else if (("vip_claim".equals(mode) || "vip_world".equals(mode)) && !has(c, SCREEN_PLACE)) {
+            mode = "off";
+        } else if (!"admin".equals(mode) && !"vip_claim".equals(mode) && !"vip_world".equals(mode)) {
+            mode = "off";
+        }
+        p.put("place", mode);
+        p.put("admin", Boolean.valueOf(admin));
+        out.put(ModsV2Params.SCREEN, new ModRule(ModRule.Action.LIMIT, p, existing == null ? null : existing.reason()));
+    }
+
+    private static boolean has(PlayerContext c, String node) {
+        try {
+            return c.hasPermission(node);
+        } catch (RuntimeException ex) {
+            return false;
+        }
     }
 
     private static void apply(Map<String, Builder> work, Map<String, ModRulesConfig.RuleOverride> overrides) {

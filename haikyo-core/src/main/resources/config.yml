@@ -180,6 +180,26 @@ mods:
     # How often block changes are re-voxelized and announced with "have".
     invalidate_seconds: 5
 
+  # World web screens (haikyo:mod/screen, screen@1; Paper/Folia only). Off by default.
+  # Players need haikyo.screen.place (vip_claim / vip_world) or haikyo.screen.admin (anywhere, any screen).
+  # The per-player "screen" rule the client receives is built from this section; an explicit
+  # mods.rules/worlds/tiers "screen" entry overrides its params (action: block hides the feature).
+  screen:
+    enabled: false
+    # Who may place in worlds not listed below: off | admin | vip_claim | vip_world
+    place: off
+    # Per-world override (world name or minecraft:<name>).
+    worlds: {}
+    #  lobby: admin
+    #  world: vip_claim
+    max_per_player: 4
+    max_w: 16
+    max_h: 9
+    # Blocks within which the client opens a screen's page.
+    range: 48
+    # Accepted site domains (suffix match); empty = any public http/https address.
+    domains: []
+
 # Queries to the client: /haikyo info, dlls, hwid, screenshot and the plugin API.
 admin:
   # When false the server never queries clients and does not ask for the scopes those queries need.

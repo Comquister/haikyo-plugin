@@ -199,22 +199,111 @@ public final class ModsV2Config {
         public int invalidateSeconds() { return invalidateSeconds; }
     }
 
+    /** {@code mods.screen}: world web screens ({@code screen@1}). */
+    public static final class ScreenCfg {
+        private final boolean enabled;
+        private final String defaultPlace;
+        private final Map<String, String> worlds;
+        private final int maxPerPlayer;
+        private final int maxW;
+        private final int maxH;
+        private final int range;
+        private final List<String> domains;
+
+        public ScreenCfg(boolean enabled, String defaultPlace, Map<String, String> worlds, int maxPerPlayer,
+                         int maxW, int maxH, int range, List<String> domains) {
+            this.enabled = enabled;
+            this.defaultPlace = defaultPlace;
+            this.worlds = Collections.unmodifiableMap(new LinkedHashMap<String, String>(worlds));
+            this.maxPerPlayer = maxPerPlayer;
+            this.maxW = maxW;
+            this.maxH = maxH;
+            this.range = range;
+            this.domains = Java8Compat.copyOfList(domains);
+        }
+
+        public boolean enabled() { return enabled; }
+        /** {@code off|admin|vip_claim|vip_world}, for worlds not listed in {@link #worlds()}. */
+        public String defaultPlace() { return defaultPlace; }
+        public Map<String, String> worlds() { return worlds; }
+        public int maxPerPlayer() { return maxPerPlayer; }
+        public int maxW() { return maxW; }
+        public int maxH() { return maxH; }
+        public int range() { return range; }
+        public List<String> domains() { return domains; }
+
+        /** Place mode for a world (platform name or {@code minecraft:name} key), without player specifics. */
+        public String placeFor(String world, String worldKey) {
+            String m = lookup(world);
+            if (m == null) {
+                m = lookup(worldKey);
+            }
+            return m == null ? defaultPlace : m;
+        }
+
+        private String lookup(String w) {
+            if (w == null || w.isEmpty()) {
+                return null;
+            }
+            String m = worlds.get(w);
+            if (m == null) {
+                m = worlds.get(w.indexOf(':') >= 0 ? w.substring(w.indexOf(':') + 1) : "minecraft:" + w);
+            }
+            return m;
+        }
+    }
+
+    public static ScreenCfg defaultScreen() {
+        return parseScreen(Collections.<String, Object>emptyMap());
+    }
+
+    /** Parses {@code mods.screen} from the {@code mods} section. */
+    public static ScreenCfg parseScreen(Map<String, Object> mods) {
+        Map<String, Object> sc = obj(mods, "screen");
+        Map<String, String> worlds = new LinkedHashMap<String, String>();
+        for (Map.Entry<String, Object> e : obj(sc, "worlds").entrySet()) {
+            worlds.put(e.getKey(), place(e.getValue()));
+        }
+        return new ScreenCfg(
+                bool(sc, "enabled", false),
+                place(sc.get("place")),
+                worlds,
+                clamp(integer(sc, "max_per_player", 4), 0, 10_000),
+                clamp(integer(sc, "max_w", 16), 1, 128),
+                clamp(integer(sc, "max_h", 9), 1, 128),
+                clamp(integer(sc, "range", 48), 1, 1024),
+                JsonCodec.asStringList(sc, "domains")
+        );
+    }
+
+    private static String place(Object raw) {
+        String s = raw == null ? "" : raw.toString().trim().toLowerCase(java.util.Locale.ROOT);
+        return "admin".equals(s) || "vip_claim".equals(s) || "vip_world".equals(s) ? s : "off";
+    }
+
     private final Jei jei;
     private final MapCfg map;
     private final Replay replay;
     private final Lod lod;
+    private final ScreenCfg screen;
 
     public ModsV2Config(Jei jei, MapCfg map, Replay replay, Lod lod) {
+        this(jei, map, replay, lod, defaultScreen());
+    }
+
+    public ModsV2Config(Jei jei, MapCfg map, Replay replay, Lod lod, ScreenCfg screen) {
         this.jei = jei;
         this.map = map;
         this.replay = replay;
         this.lod = lod;
+        this.screen = screen;
     }
 
     public Jei jei() { return jei; }
     public MapCfg map() { return map; }
     public Replay replay() { return replay; }
     public Lod lod() { return lod; }
+    public ScreenCfg screen() { return screen; }
 
     public static ModsV2Config defaults() {
         return fromModsSection(Collections.<String, Object>emptyMap());
@@ -315,7 +404,7 @@ public final class ModsV2Config {
                 clamp(integer(l, "busy_retry_ms", 2000), 250, 60_000),
                 clamp(integer(l, "invalidate_seconds", 5), 1, 3600)
         );
-        return new ModsV2Config(jei, mapCfg, replay, lod);
+        return new ModsV2Config(jei, mapCfg, replay, lod, parseScreen(mods));
     }
 
     // ----------------------------------------------------------------- helpers

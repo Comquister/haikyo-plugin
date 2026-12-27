@@ -169,6 +169,24 @@ Bandwidth is a per-player token bucket of `server_rate_kbps` (rule param); `want
 `server_radius` chunks are dropped. Blocks use the exact `0xB1` format of the client spec (FNV-1a 64 hash, zlib),
 verified bit-exact against the Rust client test vector.
 
+### World screens (`mods.screen`, `haikyo:mod/screen`, `screen@1`, Paper/Folia only)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Offer the endpoint. No `/telao` command: the client key drives everything. |
+| `place` | `off` | Who may place in worlds not listed in `worlds`: `off`, `admin`, `vip_claim` (needs `haikyo.screen.place` and a land-claim integration) or `vip_world` (needs `haikyo.screen.place`, anywhere in the world). |
+| `worlds` | `{}` | Per-world `place` (`lobby: admin`, `world: vip_claim`; world name or `minecraft:<name>`). |
+| `max_per_player` / `max_w` / `max_h` | `4` / `16` / `9` | Screens per player and largest size in blocks. |
+| `range` | `48` | Blocks within which the client opens a screen's page (also the reach of relayed input). |
+| `domains` | `[]` | Accepted domains (suffix match); empty = any public `http`/`https` address. Localhost, `*.local`, private/loopback/link-local IP literals and URLs with credentials are always refused. |
+
+The per-player `screen` rule the client receives (`place`, `max_per_player`, `max_w`, `max_h`, `range`, `domains`, `admin`)
+is built from this section: `place` is resolved for the player's world and permissions (`haikyo.screen.admin` always
+gets `admin`; `vip_*` without `haikyo.screen.place` becomes `off`). An explicit `mods.rules.screen` / `mods.worlds` /
+`mods.tiers` entry still overrides these params, and `action: block` hides the feature. Screens are stored in
+`screens.json` (rewritten on every change). Without a claim plugin hooked into `PaperModPlatform#setClaimProvider`,
+`vip_claim` answers "no claim integration on this server". Protocol: `docs/servidor-telao.md` in the client repository.
+
 ## Queries and admin tools (`admin.*`)
 
 | Key | Type | Default | Description |

@@ -19,18 +19,27 @@ package dev.haikyo.paper.mods;
 
 import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.mods.ModRule;
+import dev.haikyo.core.mods.endpoint.ClaimProvider;
 import dev.haikyo.core.mods.endpoint.ModPlatform;
 import dev.haikyo.core.session.HaikyoSessions;
 import dev.haikyo.paper.compat.PlatformCompat;
+import dev.haikyo.paper.compat.PlatformScheduler;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
 
 import java.util.ArrayList;
+import java.lang.reflect.Method;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
@@ -45,6 +54,9 @@ public final class PaperModPlatform implements ModPlatform {
     private final ConcurrentHashMap<UUID, double[]> positions = new ConcurrentHashMap<UUID, double[]>();
     private final ConcurrentHashMap<UUID, String[]> worlds = new ConcurrentHashMap<UUID, String[]>();
     private final ConcurrentHashMap<UUID, String> names = new ConcurrentHashMap<UUID, String>();
+    private static final Method OWNED_BY_REGION = findOwnedByRegion();
+    private volatile Plugin plugin;
+    private volatile ClaimProvider claimProvider;
 
     public PaperModPlatform(HaikyoSessions sessions, Supplier<Localization> localization, Logger logger) {
         this.sessions = sessions;
@@ -149,5 +161,130 @@ public final class PaperModPlatform implements ModPlatform {
     @Override
     public void log(String message) {
         logger.info(message);
+    }
+
+    // ------------------------------------------------------------------ world facts (screen@1)
+
+    /** Plugin used to hop to the thread owning a chunk (Folia) when a lookup arrives from another thread. */
+    public void attach(Plugin owner) {
+        this.plugin = owner;
+    }
+
+    /** Plugs a land-claim integration into {@code place: vip_claim}; {@code null} = none. */
+    public void setClaimProvider(ClaimProvider provider) {
+        this.claimProvider = provider;
+    }
+
+    @Override
+    public ClaimProvider claimProvider() {
+        return claimProvider;
+    }
+
+    @Override
+    public boolean supportsWorldFacts() {
+        return true;
+    }
+
+    @Override
+    public boolean isSolidLoaded(String world, int x, int y, int z) {
+        return blockFact(world, x, y, z, true);
+    }
+
+    @Override
+    public boolean isAirLoaded(String world, int x, int y, int z) {
+        return blockFact(world, x, y, z, false);
+    }
+
+    @Override
+    public boolean allAirLoaded(String world, List<int[]> cells) {
+        World w = world == null ? null : Bukkit.getWorld(world);
+        if (w == null) {
+            return false;
+        }
+        Map<Long, List<int[]>> byChunk = new HashMap<Long, List<int[]>>();
+        for (int[] c : cells) {
+            long key = (((long) (c[0] >> 4)) << 32) ^ ((c[2] >> 4) & 0xffffffffL);
+            List<int[]> l = byChunk.get(Long.valueOf(key));
+            if (l == null) {
+                l = new java.util.ArrayList<int[]>();
+                byChunk.put(Long.valueOf(key), l);
+            }
+            l.add(c);
+        }
+        for (List<int[]> group : byChunk.values()) {
+            final List<int[]> g = group;
+            Boolean ok = onChunk(w, g.get(0)[0] >> 4, g.get(0)[2] >> 4, () -> {
+                for (int[] c : g) {
+                    if (!readBlock(w, c[0], c[1], c[2], false)) {
+                        return Boolean.FALSE;
+                    }
+                }
+                return Boolean.TRUE;
+            });
+            if (!Boolean.TRUE.equals(ok)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean blockFact(String world, int x, int y, int z, boolean solid) {
+        World w = world == null ? null : Bukkit.getWorld(world);
+        if (w == null) {
+            return false;
+        }
+        return Boolean.TRUE.equals(onChunk(w, x >> 4, z >> 4, () -> Boolean.valueOf(readBlock(w, x, y, z, solid))));
+    }
+
+    /** Must run on the thread owning the chunk. {@code solid}: block is solid; else block is not solid. */
+    private static boolean readBlock(World w, int x, int y, int z, boolean solid) {
+        if (y < -64 || y >= Math.max(256, w.getMaxHeight()) || !w.isChunkLoaded(x >> 4, z >> 4)) {
+            return false;
+        }
+        boolean isSolid = w.getBlockAt(x, y, z).getType().isSolid();
+        return solid == isSolid;
+    }
+
+    /** Runs {@code action} on the thread that owns the chunk (waits up to 500 ms), or returns {@code null}. */
+    private <T> T onChunk(World w, int cx, int cz, java.util.function.Supplier<T> action) {
+        if (owned(w, cx, cz)) {
+            return action.get();
+        }
+        Plugin p = plugin;
+        if (p == null) {
+            return null;
+        }
+        final CompletableFuture<T> f = new CompletableFuture<T>();
+        try {
+            PlatformScheduler.runAtChunk(p, w, cx, cz, () -> {
+                try {
+                    f.complete(action.get());
+                } catch (Throwable t) {
+                    f.complete(null);
+                }
+            });
+            return f.get(500, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static boolean owned(World w, int cx, int cz) {
+        if (OWNED_BY_REGION != null) {
+            try {
+                return Boolean.TRUE.equals(OWNED_BY_REGION.invoke(null, w, Integer.valueOf(cx), Integer.valueOf(cz)));
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return Bukkit.isPrimaryThread();
+    }
+
+    private static Method findOwnedByRegion() {
+        try {
+            return Bukkit.class.getMethod("isOwnedByCurrentRegion", World.class, int.class, int.class);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 }

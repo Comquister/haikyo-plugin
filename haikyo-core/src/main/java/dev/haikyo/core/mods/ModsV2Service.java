@@ -29,6 +29,8 @@ import dev.haikyo.core.mods.endpoint.MapEndpoint;
 import dev.haikyo.core.mods.endpoint.MapStore;
 import dev.haikyo.core.mods.endpoint.ModPlatform;
 import dev.haikyo.core.mods.endpoint.ReplayEndpoint;
+import dev.haikyo.core.mods.endpoint.ScreenEndpoint;
+import dev.haikyo.core.mods.endpoint.ScreenStore;
 import dev.haikyo.core.session.HaikyoSessions;
 
 import java.nio.file.Path;
@@ -56,6 +58,7 @@ public final class ModsV2Service implements HaikyoModsApi {
     private final JeiEndpoint jei;
     private final MapEndpoint map;
     private final ReplayEndpoint replay;
+    private final ScreenEndpoint screen;
     private final LodService lod;
     private final LodCache lodCache;
     private final ExecutorService lodWorkers;
@@ -65,6 +68,7 @@ public final class ModsV2Service implements HaikyoModsApi {
     private volatile boolean mapOn;
     private volatile boolean replayOn;
     private volatile boolean lodOn;
+    private volatile boolean screenOn;
     private volatile long lastFlushNanos;
     private volatile long lastRulesRefreshNanos;
 
@@ -85,6 +89,8 @@ public final class ModsV2Service implements HaikyoModsApi {
                 () -> config.modsV2().map(), System::currentTimeMillis);
         this.replay = new ReplayEndpoint(platform, replayActions, () -> config.modsV2().replay(),
                 dataDir.resolve("replay-optout.json"), System::currentTimeMillis);
+        this.screen = new ScreenEndpoint(platform, new ScreenStore(dataDir), () -> config.modsV2().screen(),
+                System::currentTimeMillis);
         this.lodCache = new LodCache(dataDir.resolve("lod"), v2.lod().memoryCacheMb() * 1024L * 1024L);
         this.lodWorkers = Executors.newFixedThreadPool(v2.lod().threads(), daemon("Haikyo-LOD-"));
         this.lod = new LodService(new LodPlatformBridge(), new LodGenerator(lodCache, lodWorkers, v2.lod().maxChunkLoads()),
@@ -128,11 +134,16 @@ public final class ModsV2Service implements HaikyoModsApi {
         map.store().load(v2.map().markers(), v2.map().areas());
         jei.reconfigure();
         map.reconfigure();
+        if (v2.screen().enabled() && platform.supportsWorldFacts()) {
+            screen.store().load();
+        }
         lod.reconfigure(lodSettings(v2.lod()));
         lod.setServerSync(v2.lod().server());
         jeiOn = toggle(jeiOn, v2.jei().enabled(), JeiEndpoint.MOD_ID, JeiEndpoint.VERSION, jei::handle);
         mapOn = toggle(mapOn, v2.map().enabled(), MapEndpoint.MOD_ID, MapEndpoint.VERSION, map::handle);
         replayOn = toggle(replayOn, v2.replay().enabled(), ReplayEndpoint.MOD_ID, ReplayEndpoint.VERSION, replay::handle);
+        screenOn = toggle(screenOn, v2.screen().enabled() && platform.supportsWorldFacts(), ScreenEndpoint.MOD_ID,
+                ScreenEndpoint.VERSION, screen::handle);
         lodOn = toggle(lodOn, v2.lod().enabled() && lodWorlds != null, LodService.MOD_ID, LodService.VERSION, lod::handleMessage);
     }
 
@@ -156,10 +167,10 @@ public final class ModsV2Service implements HaikyoModsApi {
     }
 
     public void disable() {
-        for (String id : new String[]{JeiEndpoint.MOD_ID, MapEndpoint.MOD_ID, ReplayEndpoint.MOD_ID, LodService.MOD_ID}) {
+        for (String id : new String[]{JeiEndpoint.MOD_ID, MapEndpoint.MOD_ID, ReplayEndpoint.MOD_ID, ScreenEndpoint.MOD_ID, LodService.MOD_ID}) {
             sessions.unregisterModEndpoint(id);
         }
-        jeiOn = mapOn = replayOn = lodOn = false;
+        jeiOn = mapOn = replayOn = lodOn = screenOn = false;
         ticker.shutdownNow();
         lodWorkers.shutdownNow();
     }
@@ -178,6 +189,9 @@ public final class ModsV2Service implements HaikyoModsApi {
             long now = System.nanoTime();
             if (replayOn) {
                 replay.sweep();
+            }
+            if (screenOn) {
+                screen.tick();
             }
             if (lodOn && now - lastFlushNanos > lod.settings().dirtyFlushSeconds() * 1_000_000_000L) {
                 lastFlushNanos = now;
@@ -209,6 +223,9 @@ public final class ModsV2Service implements HaikyoModsApi {
         if (mapOn) {
             map.onWorldChange(playerId);
         }
+        if (screenOn) {
+            screen.onWorldChange(playerId);
+        }
     }
 
     public void onJoin(UUID playerId) {
@@ -218,6 +235,7 @@ public final class ModsV2Service implements HaikyoModsApi {
     public void onQuit(UUID playerId) {
         jei.onQuit(playerId);
         map.onQuit(playerId);
+        screen.onQuit(playerId);
         replay.onQuit(playerId);
         lod.onQuit(playerId);
     }
@@ -233,6 +251,9 @@ public final class ModsV2Service implements HaikyoModsApi {
             if (replayOn) {
                 replay.enforce(playerId);
             }
+            if (screenOn) {
+                screen.onWorldChange(playerId);
+            }
         }
         if (lodOn) {
             lod.onWorldChange(playerId);
@@ -244,6 +265,7 @@ public final class ModsV2Service implements HaikyoModsApi {
     public JeiEndpoint jeiEndpoint() { return jei; }
     public MapEndpoint mapEndpoint() { return map; }
     public ReplayEndpoint replayEndpoint() { return replay; }
+    public ScreenEndpoint screenEndpoint() { return screen; }
     public LodService lodService() { return lod; }
     public boolean lodEnabled() { return lodOn; }
     public ModsV2Config.Replay replayConfig() { return config.modsV2().replay(); }

@@ -1,0 +1,604 @@
+/*
+ * Haikyo Plugin - Server integration for the Haikyo Minecraft Client
+ * Copyright (C) 2026 Haikyo Project Contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package dev.haikyo.core;
+
+import dev.haikyo.core.mods.EffectiveRuleResolver;
+import dev.haikyo.core.mods.ModRule;
+import dev.haikyo.core.mods.ModRulesConfig;
+import dev.haikyo.core.mods.ModsV2Config;
+import dev.haikyo.core.mods.endpoint.ClaimProvider;
+import dev.haikyo.core.mods.endpoint.ModPlatform;
+import dev.haikyo.core.mods.endpoint.Screen;
+import dev.haikyo.core.mods.endpoint.ScreenEndpoint;
+import dev.haikyo.core.mods.endpoint.ScreenStore;
+import dev.haikyo.core.mods.endpoint.ScreenUrls;
+import dev.haikyo.core.util.JsonCodec;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ScreenEndpointTest {
+
+    /** World: a solid wall on the plane z == 10 (x 0..63, y 60..100); everything else is air. Chunks always loaded. */
+    static final class FakePlatform implements ModPlatform {
+        final Map<UUID, Map<String, ModRule>> rules = new ConcurrentHashMap<UUID, Map<String, ModRule>>();
+        final Map<UUID, Set<String>> perms = new ConcurrentHashMap<UUID, Set<String>>();
+        final Map<UUID, String> worlds = new ConcurrentHashMap<UUID, String>();
+        final Map<UUID, double[]> positions = new ConcurrentHashMap<UUID, double[]>();
+        final List<Object[]> sent = Collections.synchronizedList(new ArrayList<Object[]>());
+        volatile ClaimProvider claims;
+
+        UUID join(String world, String... permissions) {
+            UUID id = UUID.randomUUID();
+            worlds.put(id, world);
+            positions.put(id, new double[]{10, 70, 5});
+            perms.put(id, new HashSet<String>(Arrays.asList(permissions)));
+            rules.put(id, new LinkedHashMap<String, ModRule>());
+            return id;
+        }
+
+        void screenRule(UUID id, Object... kv) {
+            rules.get(id).put("screen", ModRule.limit(map(kv), null));
+        }
+
+        List<Map<String, Object>> to(UUID id, String op) {
+            List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+            synchronized (sent) {
+                for (Object[] s : sent) {
+                    if (s[0].equals(id)) {
+                        Map<String, Object> m = JsonCodec.parseObject(new String((byte[]) s[1], StandardCharsets.UTF_8));
+                        if (op == null || op.equals(m.get("op"))) {
+                            out.add(m);
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+
+        Map<String, Object> last(UUID id, String op) {
+            List<Map<String, Object>> l = to(id, op);
+            assertFalse(l.isEmpty(), "no '" + op + "' sent");
+            return l.get(l.size() - 1);
+        }
+
+        @Override public boolean supportsWorldFacts() { return true; }
+        @Override public boolean isSolidLoaded(String w, int x, int y, int z) {
+            return z == 10 && x >= 0 && x < 64 && y >= 60 && y <= 100;
+        }
+        @Override public boolean isAirLoaded(String w, int x, int y, int z) { return !isSolidLoaded(w, x, y, z); }
+        @Override public ClaimProvider claimProvider() { return claims; }
+
+        @Override public boolean isOnline(UUID p) { return worlds.containsKey(p); }
+        @Override public String nameOf(UUID p) { return "P" + p.toString().substring(0, 4); }
+        @Override public boolean hasPermission(UUID p, String node) {
+            Set<String> s = perms.get(p);
+            return s != null && s.contains(node);
+        }
+        @Override public Map<String, ModRule> rulesOf(UUID p) { return rules.get(p); }
+        @Override public String worldKeyOf(UUID p) { return worlds.get(p); }
+        @Override public String worldNameOf(UUID p) { return worlds.get(p); }
+        @Override public double[] positionOf(UUID p) { return positions.get(p); }
+        @Override public Collection<UUID> onlinePlayers() { return new ArrayList<UUID>(worlds.keySet()); }
+        @Override public boolean send(UUID p, String modId, byte[] payload) {
+            sent.add(new Object[]{p, payload});
+            return true;
+        }
+        @Override public String tr(UUID p, String key, Object... args) { return key; }
+        @Override public void message(UUID p, String text) { }
+        @Override public void log(String message) { }
+    }
+
+    private static Map<String, Object> map(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put((String) kv[i], kv[i + 1]);
+        }
+        return m;
+    }
+
+    private static byte[] json(Object... kv) {
+        return JsonCodec.stringify(map(kv)).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static List<Object> blk(long x, long y, long z) {
+        return Arrays.<Object>asList(Long.valueOf(x), Long.valueOf(y), Long.valueOf(z));
+    }
+
+    @TempDir
+    Path dir;
+
+    FakePlatform pf;
+    AtomicLong clock;
+    ScreenStore store;
+    ScreenEndpoint ep;
+
+    @BeforeEach
+    void setUp() {
+        pf = new FakePlatform();
+        clock = new AtomicLong(1_000_000L);
+        store = new ScreenStore(dir);
+        ep = new ScreenEndpoint(pf, store, ModsV2Config::defaultScreen, clock::get);
+    }
+
+    private UUID player(String world, String place, String... perms) {
+        UUID p = pf.join(world, perms);
+        pf.screenRule(p, "place", place, "max_per_player", 2L, "max_w", 16L, "max_h", 9L, "range", 48L);
+        return p;
+    }
+
+    private Map<String, Object> place(UUID p, long rid, long x, long y, long z, String face, long w, long h, String url) {
+        ep.handle(p, json("op", "place", "rid", Long.valueOf(rid), "block", blk(x, y, z), "face", face,
+                "dx", Long.valueOf(0), "dy", Long.valueOf(0), "w", Long.valueOf(w), "h", Long.valueOf(h), "url", url));
+        return pf.last(p, "place_result");
+    }
+
+    private static final String URL = "https://example.com/video";
+
+    // ------------------------------------------------------------------ rules per mode and world
+
+    @Test
+    void modesAndPerWorldResolution() {
+        UUID vip = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID noPerm = player("world", "vip_world");
+        UUID adminOnly = player("lobby", "admin", ScreenEndpoint.PERM_PLACE);
+        UUID off = player("pvp", "off", ScreenEndpoint.PERM_PLACE);
+        UUID admin = player("lobby", "off", ScreenEndpoint.PERM_ADMIN);
+
+        assertEquals(Boolean.TRUE, place(vip, 1, 5, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals("screen.no_permission", place(noPerm, 2, 20, 70, 10, "north", 4, 3, URL).get("reason"));
+        assertEquals("screen.admin_only", place(adminOnly, 3, 20, 70, 10, "north", 4, 3, URL).get("reason"));
+        assertEquals("screen.off", place(off, 4, 20, 70, 10, "north", 4, 3, URL).get("reason"));
+        assertEquals(Boolean.TRUE, place(admin, 5, 30, 70, 10, "north", 4, 3, URL).get("ok"), "admin ignores the mode");
+        assertEquals(2, store.size());
+    }
+
+    @Test
+    void vipClaimNeedsClaimIntegration() {
+        UUID p = player("world", "vip_claim", ScreenEndpoint.PERM_PLACE);
+        assertEquals("screen.no_claim_integration", place(p, 1, 5, 70, 10, "north", 4, 3, URL).get("reason"));
+        pf.claims = (pl, w, x, y, z) -> false;
+        assertEquals("screen.not_in_claim", place(p, 2, 5, 70, 10, "north", 4, 3, URL).get("reason"));
+        pf.claims = (pl, w, x, y, z) -> x >= 0 && x < 20;
+        assertEquals(Boolean.TRUE, place(p, 3, 5, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals("screen.not_in_claim", place(p, 4, 30, 70, 10, "north", 4, 3, URL).get("reason"));
+    }
+
+    @Test
+    void resolverBuildsScreenRulePerWorldAndPlayer() {
+        Map<String, Object> mods = JsonCodec.parseObject("{\"screen\":{\"enabled\":true,\"place\":\"off\","
+                + "\"worlds\":{\"lobby\":\"admin\",\"world\":\"vip_claim\",\"minecraft:farm\":\"vip_world\"},"
+                + "\"max_per_player\":3,\"max_w\":10,\"max_h\":5,\"range\":30,\"domains\":[\"youtube.com\"]}}");
+        ModRulesConfig rc = ModRulesConfig.fromModsSection(Collections.<String, ModRule>emptyMap(), mods);
+
+        Map<String, Object> vipClaim = EffectiveRuleResolver.resolve(rc, ctx("world", ScreenEndpoint.PERM_PLACE)).get("screen").params();
+        assertEquals("vip_claim", vipClaim.get("place"));
+        assertEquals(3L, ((Number) vipClaim.get("max_per_player")).longValue());
+        assertEquals(10L, ((Number) vipClaim.get("max_w")).longValue());
+        assertEquals(30L, ((Number) vipClaim.get("range")).longValue());
+        assertEquals(Arrays.asList("youtube.com"), vipClaim.get("domains"));
+        assertEquals(Boolean.FALSE, vipClaim.get("admin"));
+
+        assertEquals("off", EffectiveRuleResolver.resolve(rc, ctx("world")).get("screen").params().get("place"),
+                "vip mode without haikyo.screen.place");
+        assertEquals("admin", EffectiveRuleResolver.resolve(rc, ctx("lobby")).get("screen").params().get("place"));
+        assertEquals("vip_world", EffectiveRuleResolver.resolve(rc, ctx("farm", ScreenEndpoint.PERM_PLACE)).get("screen").params().get("place"));
+        assertEquals("off", EffectiveRuleResolver.resolve(rc, ctx("elsewhere", ScreenEndpoint.PERM_PLACE)).get("screen").params().get("place"));
+        Map<String, Object> adm = EffectiveRuleResolver.resolve(rc, ctx("elsewhere", ScreenEndpoint.PERM_ADMIN)).get("screen").params();
+        assertEquals("admin", adm.get("place"));
+        assertEquals(Boolean.TRUE, adm.get("admin"));
+
+        // disabled: no rule at all; explicit block wins
+        ModRulesConfig off = ModRulesConfig.fromModsSection(Collections.<String, ModRule>emptyMap(), Collections.<String, Object>emptyMap());
+        assertFalse(EffectiveRuleResolver.resolve(off, ctx("world")).containsKey("screen"));
+        Map<String, ModRule> base = new LinkedHashMap<String, ModRule>();
+        base.put("screen", ModRule.block("no"));
+        ModRulesConfig blocked = ModRulesConfig.fromModsSection(base, mods);
+        assertEquals(ModRule.Action.BLOCK, EffectiveRuleResolver.resolve(blocked, ctx("world")).get("screen").action());
+    }
+
+    private static EffectiveRuleResolver.PlayerContext ctx(final String world, final String... perms) {
+        final Set<String> set = new HashSet<String>(Arrays.asList(perms));
+        return new EffectiveRuleResolver.PlayerContext() {
+            @Override public String world() { return world; }
+            @Override public boolean hasPermission(String node) { return set.contains(node); }
+        };
+    }
+
+    @Test
+    void canPlaceReportsLimitsOrReason() {
+        UUID p = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        ep.handle(p, json("op", "can_place", "rid", Long.valueOf(7), "block", blk(5, 70, 10), "face", "north"));
+        Map<String, Object> r = pf.last(p, "can_place_result");
+        assertEquals(Boolean.TRUE, r.get("ok"));
+        assertEquals(7L, ((Number) r.get("rid")).longValue());
+        assertEquals(16L, ((Number) r.get("max_w")).longValue());
+        assertEquals(9L, ((Number) r.get("max_h")).longValue());
+
+        ep.handle(p, json("op", "can_place", "rid", Long.valueOf(8), "block", blk(5, 70, 3), "face", "north"));
+        r = pf.last(p, "can_place_result");
+        assertEquals(Boolean.FALSE, r.get("ok"));
+        assertEquals("screen.not_solid", r.get("reason"));
+        ep.handle(p, json("op", "can_place", "rid", Long.valueOf(9), "block", blk(5, 70, 10), "face", "up"));
+        assertEquals("screen.bad_face", pf.last(p, "can_place_result").get("reason"));
+    }
+
+    // ------------------------------------------------------------------ limits, geometry, overlap
+
+    @Test
+    void sizeAndCountLimits() {
+        UUID p = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        assertEquals("screen.too_big", place(p, 1, 5, 70, 10, "north", 17, 3, URL).get("reason"));
+        assertEquals("screen.too_big", place(p, 2, 5, 70, 10, "north", 4, 10, URL).get("reason"));
+        assertEquals("screen.bad_size", place(p, 3, 5, 70, 10, "north", 0, 3, URL).get("reason"));
+        assertEquals(Boolean.TRUE, place(p, 4, 20, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals(Boolean.TRUE, place(p, 5, 30, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals("screen.limit", place(p, 6, 40, 70, 10, "north", 4, 3, URL).get("reason"), "max_per_player = 2");
+        UUID admin = player("world", "off", ScreenEndpoint.PERM_ADMIN);
+        assertEquals(Boolean.TRUE, place(admin, 7, 40, 70, 10, "north", 4, 3, URL).get("ok"));
+    }
+
+    @Test
+    void placeStoresGeometryAndBroadcastsToSameWorldOnly() {
+        UUID owner = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID viewer = player("world", "off");
+        UUID other = player("nether", "off");
+        UUID blocked = pf.join("world");
+        pf.rules.get(blocked).put("screen", ModRule.block("no"));
+        UUID silent = player("world", "off"); // never says hello
+        for (UUID u : new UUID[]{owner, viewer, other, blocked}) {
+            ep.handle(u, json("op", "hello"));
+        }
+        assertEquals(0, ((List<?>) pf.last(viewer, "list").get("screens")).size());
+        assertTrue(pf.to(blocked, null).isEmpty(), "blocked rule gets nothing");
+
+        Map<String, Object> r = place(owner, 1, 20, 70, 10, "north", 4, 3, URL);
+        assertEquals(Boolean.TRUE, r.get("ok"));
+        String id = (String) r.get("id");
+        assertTrue(id.startsWith("s_"));
+        for (UUID u : new UUID[]{owner, viewer}) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> s = (Map<String, Object>) pf.last(u, "screen_add").get("screen");
+            assertEquals(id, s.get("id"));
+            assertEquals("world", s.get("world"));
+            assertEquals(Arrays.<Object>asList(20L, 70L, 10L), s.get("block"));
+            assertEquals("north", s.get("face"));
+            assertEquals(owner.toString(), s.get("owner"));
+            assertEquals("playing", s.get("state"));
+            assertEquals(1_000_000L, ((Number) s.get("t")).longValue());
+        }
+        assertTrue(pf.to(other, "screen_add").isEmpty(), "other world");
+        assertTrue(pf.to(blocked, "screen_add").isEmpty(), "blocked rule");
+        assertTrue(pf.to(silent, "screen_add").isEmpty(), "no hello");
+
+        // later hello / world change lists it
+        ep.handle(viewer, json("op", "hello"));
+        assertEquals(1, ((List<?>) pf.last(viewer, "list").get("screens")).size());
+        pf.worlds.put(other, "world");
+        ep.onWorldChange(other);
+        assertEquals(1, ((List<?>) pf.last(other, "list").get("screens")).size());
+    }
+
+    @Test
+    void geometryFollowsFaceAndViewerRight() {
+        // north face of (10,70,10): front plane z=9, right-hand direction is -x
+        List<int[]> n = new Screen("a", "w", 10, 70, 10, "north", 1, 2, 2, 1, UUID.randomUUID(), "", "", "paused", 0, 0).cells();
+        assertArrayEquals(new int[]{9, 72, 9}, n.get(0));
+        assertArrayEquals(new int[]{8, 72, 9}, n.get(1));
+        List<int[]> s = new Screen("a", "w", 10, 70, 10, "south", 0, 0, 2, 1, UUID.randomUUID(), "", "", "paused", 0, 0).cells();
+        assertArrayEquals(new int[]{10, 70, 11}, s.get(0));
+        assertArrayEquals(new int[]{11, 70, 11}, s.get(1));
+        List<int[]> e = new Screen("a", "w", 10, 70, 10, "east", 0, 0, 2, 1, UUID.randomUUID(), "", "", "paused", 0, 0).cells();
+        assertArrayEquals(new int[]{11, 70, 10}, e.get(0));
+        assertArrayEquals(new int[]{11, 70, 9}, e.get(1));
+        List<int[]> w = new Screen("a", "w", 10, 70, 10, "west", 0, 0, 2, 1, UUID.randomUUID(), "", "", "paused", 0, 0).cells();
+        assertArrayEquals(new int[]{9, 70, 10}, w.get(0));
+        assertArrayEquals(new int[]{9, 70, 11}, w.get(1));
+    }
+
+    @Test
+    void overlapAndSolidFrontAreRejected() {
+        UUID a = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID b = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        assertEquals(Boolean.TRUE, place(a, 1, 20, 70, 10, "north", 4, 3, URL).get("ok")); // cells x 20..17
+        assertEquals("screen.overlap", place(b, 2, 18, 71, 10, "north", 4, 3, URL).get("reason"));
+        assertEquals(Boolean.TRUE, place(b, 3, 30, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals(Boolean.TRUE, place(b, 4, 20, 70, 10, "south", 2, 2, URL).get("ok"), "opposite face is another plane");
+        // anchor in the air
+        assertEquals("screen.not_solid", place(a, 5, 20, 70, 9, "north", 1, 1, URL).get("reason"));
+        // screen reaching below the wall into... y 59 is air for the wall but the front cells are fine; make a solid front cell
+        assertEquals("screen.blocked_front", placeWithSolidFront(a));
+    }
+
+    private String placeWithSolidFront(UUID p) {
+        // west face of (63,70,10): front cells run x=62..., z = 10..: cell (62,70,10) is solid wall -> blocked
+        return (String) place(p, 9, 63, 70, 10, "west", 2, 1, URL).get("reason");
+    }
+
+    // ------------------------------------------------------------------ url rules
+
+    @Test
+    void urlRules() {
+        List<String> none = Collections.emptyList();
+        String[] good = {"https://example.com/a?b=1", "http://sub.example.org:8080/x", "https://8.8.8.8/x",
+                "https://[2606:4700:4700::1111]/", "https://youtu.be/abc"};
+        for (String u : good) {
+            assertNull(ScreenUrls.check(u, none), u);
+        }
+        String[] bad = {"", "ftp://example.com/x", "javascript:alert(1)", "file:///etc/passwd", "https://localhost/x",
+                "http://foo.localhost/", "https://printer.local/", "https://127.0.0.1/", "http://127.1/", "http://2130706433/",
+                "http://0x7f.0.0.1/", "http://010.0.0.1/", "https://10.1.2.3/", "https://172.16.0.1/", "https://172.31.255.255/",
+                "https://192.168.1.1/", "https://169.254.169.254/latest", "https://100.64.0.1/", "https://0.0.0.0/",
+                "https://[::1]/", "https://[fe80::1]/", "https://[fd00::1]/", "https://[::ffff:127.0.0.1]/",
+                "https://user:pw@example.com/", "https://user@example.com/", "https://intranet/", "https://exa mple.com/",
+                "https://example.com\\@evil.com/", "//example.com/", "example.com"};
+        for (String u : bad) {
+            assertEquals(ScreenUrls.BAD_URL, ScreenUrls.check(u, none), u);
+        }
+        assertEquals(ScreenUrls.BAD_URL, ScreenUrls.check("https://example.com/" + repeat('a', 2100), none));
+        List<String> dom = Arrays.asList("youtube.com", ".twitch.tv");
+        assertNull(ScreenUrls.check("https://www.youtube.com/watch?v=1", dom));
+        assertNull(ScreenUrls.check("https://youtube.com/", dom));
+        assertNull(ScreenUrls.check("https://player.twitch.tv/", dom));
+        assertEquals(ScreenUrls.BAD_DOMAIN, ScreenUrls.check("https://notyoutube.com/", dom));
+        assertEquals(ScreenUrls.BAD_DOMAIN, ScreenUrls.check("https://youtube.com.evil.net/", dom));
+    }
+
+    private static String repeat(char c, int n) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    @Test
+    void placeAndEditEnforceUrlAndDomains() {
+        UUID p = pf.join("world", ScreenEndpoint.PERM_PLACE);
+        pf.screenRule(p, "place", "vip_world", "max_per_player", 5L, "max_w", 16L, "max_h", 9L, "domains", Arrays.asList("example.com"));
+        assertEquals("screen.bad_url", place(p, 1, 5, 70, 10, "north", 2, 2, "http://127.0.0.1/x").get("reason"));
+        assertEquals("screen.bad_domain", place(p, 2, 5, 70, 10, "north", 2, 2, "https://other.org/").get("reason"));
+        Map<String, Object> ok = place(p, 3, 5, 70, 10, "north", 2, 2, "https://a.example.com/v");
+        assertEquals(Boolean.TRUE, ok.get("ok"));
+        String id = (String) ok.get("id");
+        ep.handle(p, json("op", "edit", "rid", Long.valueOf(4), "id", id, "url", "https://10.0.0.5/"));
+        assertEquals("screen.bad_url", pf.last(p, "edit_result").get("reason"));
+        assertEquals("https://a.example.com/v", store.get(id).url());
+    }
+
+    // ------------------------------------------------------------------ edit / remove
+
+    @Test
+    void ownerVsAdminEditAndRemove() {
+        UUID owner = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID stranger = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID admin = player("world", "off", ScreenEndpoint.PERM_ADMIN);
+        UUID elsewhere = player("nether", "off", ScreenEndpoint.PERM_ADMIN);
+        for (UUID u : new UUID[]{owner, stranger, admin, elsewhere}) {
+            ep.handle(u, json("op", "hello"));
+        }
+        String id = (String) place(owner, 1, 20, 70, 10, "north", 4, 3, URL).get("id");
+
+        ep.handle(stranger, json("op", "can_edit", "rid", Long.valueOf(2), "id", id));
+        assertEquals(Boolean.FALSE, pf.last(stranger, "can_edit_result").get("ok"));
+        assertEquals("screen.not_owner", pf.last(stranger, "can_edit_result").get("reason"));
+        ep.handle(owner, json("op", "can_edit", "rid", Long.valueOf(3), "id", id));
+        assertEquals(Boolean.TRUE, pf.last(owner, "can_edit_result").get("ok"));
+        ep.handle(admin, json("op", "can_edit", "rid", Long.valueOf(4), "id", id));
+        assertEquals(Boolean.TRUE, pf.last(admin, "can_edit_result").get("ok"));
+        ep.handle(elsewhere, json("op", "can_edit", "rid", Long.valueOf(5), "id", id));
+        assertEquals("screen.not_found", pf.last(elsewhere, "can_edit_result").get("reason"), "other world");
+
+        ep.handle(stranger, json("op", "edit", "rid", Long.valueOf(6), "id", id, "state", "paused"));
+        assertEquals(Boolean.FALSE, pf.last(stranger, "edit_result").get("ok"));
+        assertEquals("playing", store.get(id).state());
+
+        clock.addAndGet(5000);
+        ep.handle(owner, json("op", "edit", "rid", Long.valueOf(7), "id", id, "state", "paused"));
+        assertEquals(Boolean.TRUE, pf.last(owner, "edit_result").get("ok"));
+        assertEquals("paused", store.get(id).state());
+        assertEquals(5000L, store.get(id).posMs(), "position frozen at the pause instant");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> upd = (Map<String, Object>) pf.last(viewerOf(stranger), "screen_update").get("screen");
+        assertEquals("paused", upd.get("state"));
+
+        clock.addAndGet(1000);
+        ep.handle(admin, json("op", "edit", "rid", Long.valueOf(8), "id", id, "seek_ms", Long.valueOf(12000), "state", "playing",
+                "w", Long.valueOf(6), "h", Long.valueOf(4), "url", "https://example.com/other"));
+        assertEquals(Boolean.TRUE, pf.last(admin, "edit_result").get("ok"));
+        Screen s = store.get(id);
+        assertEquals(12000L, s.posMs());
+        assertEquals(clock.get(), s.t());
+        assertEquals("playing", s.state());
+        assertEquals(6, s.w());
+        assertEquals(4, s.h());
+        assertEquals("https://example.com/other", s.url());
+
+        ep.handle(owner, json("op", "edit", "rid", Long.valueOf(9), "id", id, "w", Long.valueOf(17)));
+        assertEquals("screen.too_big", pf.last(owner, "edit_result").get("reason"));
+        ep.handle(owner, json("op", "edit", "rid", Long.valueOf(10), "id", id, "state", "weird"));
+        assertEquals(Boolean.FALSE, pf.last(owner, "edit_result").get("ok"));
+
+        ep.handle(stranger, json("op", "remove", "rid", Long.valueOf(11), "id", id));
+        assertEquals(Boolean.FALSE, pf.last(stranger, "remove_result").get("ok"));
+        assertNotNull(store.get(id));
+        ep.handle(owner, json("op", "remove", "rid", Long.valueOf(12), "id", id));
+        assertEquals(Boolean.TRUE, pf.last(owner, "remove_result").get("ok"));
+        assertNull(store.get(id));
+        assertEquals(id, pf.last(stranger, "screen_remove").get("id"));
+        assertEquals(id, pf.last(admin, "screen_remove").get("id"));
+        assertTrue(pf.to(elsewhere, "screen_remove").isEmpty());
+
+        String id2 = (String) place(owner, 13, 20, 70, 10, "north", 4, 3, URL).get("id");
+        ep.handle(admin, json("op", "remove", "rid", Long.valueOf(14), "id", id2));
+        assertEquals(Boolean.TRUE, pf.last(admin, "remove_result").get("ok"), "admin removes any screen");
+    }
+
+    private static UUID viewerOf(UUID u) {
+        return u;
+    }
+
+    @Test
+    void editGeometryRechecksOverlap() {
+        UUID p = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        String a = (String) place(p, 1, 20, 70, 10, "north", 4, 3, URL).get("id");
+        place(p, 2, 14, 70, 10, "north", 2, 2, URL); // cells x 14,13
+        ep.handle(p, json("op", "edit", "rid", Long.valueOf(3), "id", a, "w", Long.valueOf(8)));
+        assertEquals("screen.overlap", pf.last(p, "edit_result").get("reason"));
+        assertEquals(4, store.get(a).w());
+    }
+
+    // ------------------------------------------------------------------ persistence
+
+    @Test
+    void persistenceRoundTrip() {
+        UUID p = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        String id = (String) place(p, 1, 20, 70, 10, "south", 4, 3, URL).get("id");
+        ep.handle(p, json("op", "edit", "rid", Long.valueOf(2), "id", id, "state", "paused", "seek_ms", Long.valueOf(777),
+                "dx", Long.valueOf(-2), "dy", Long.valueOf(1)));
+        assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("screens.json")));
+
+        ScreenStore again = new ScreenStore(dir);
+        again.load();
+        assertEquals(1, again.size());
+        Screen s = again.get(id);
+        assertNotNull(s);
+        assertEquals(store.get(id).toJson(), s.toJson());
+        assertEquals("south", s.face());
+        assertEquals(-2, s.dx());
+        assertEquals(777L, s.posMs());
+        assertEquals(p, s.owner());
+        assertEquals("paused", s.state());
+        assertEquals(1, again.countByOwner(p));
+
+        again.remove(id);
+        ScreenStore third = new ScreenStore(dir);
+        third.load();
+        assertEquals(0, third.size());
+    }
+
+    // ------------------------------------------------------------------ input relay
+
+    @Test
+    void inputIsRateLimitedAuthorizedAndRelayedInRange() {
+        UUID owner = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID near = player("world", "off");
+        UUID far = player("world", "off");
+        UUID otherWorld = player("nether", "off");
+        UUID stranger = player("world", "off");
+        pf.positions.put(far, new double[]{500, 70, 5});
+        for (UUID u : new UUID[]{owner, near, far, otherWorld, stranger}) {
+            ep.handle(u, json("op", "hello"));
+        }
+        String id = (String) place(owner, 1, 20, 70, 10, "north", 4, 3, URL).get("id");
+
+        for (int i = 0; i < 30; i++) {
+            ep.handle(owner, json("op", "input", "id", id, "ev", "scroll", "dy", Long.valueOf(240)));
+        }
+        assertEquals(20, pf.to(near, "input").size(), "20 per second, the rest is dropped");
+        assertTrue(pf.to(owner, "input").isEmpty(), "does not come back to the controller");
+        assertTrue(pf.to(far, "input").isEmpty(), "out of range");
+        assertTrue(pf.to(otherWorld, "input").isEmpty(), "other world");
+        Map<String, Object> m = pf.last(near, "input");
+        assertEquals(id, m.get("id"));
+        assertEquals("scroll", m.get("ev"));
+        assertEquals(240.0, ((Number) m.get("dy")).doubleValue(), 1e-9);
+
+        clock.addAndGet(1000);
+        ep.handle(owner, json("op", "input", "id", id, "ev", "click", "x", Double.valueOf(0.42), "y", Double.valueOf(0.30)));
+        assertEquals(0.42, ((Number) pf.last(near, "input").get("x")).doubleValue(), 1e-9);
+        ep.handle(owner, json("op", "input", "id", id, "ev", "key", "key", "Enter"));
+        assertEquals("Enter", pf.last(near, "input").get("key"));
+        int before = pf.to(near, "input").size();
+        ep.handle(owner, json("op", "input", "id", id, "ev", "click", "x", Double.valueOf(1.5), "y", Double.valueOf(0.1)));
+        ep.handle(owner, json("op", "input", "id", id, "ev", "nav", "url", "http://192.168.0.2/"));
+        ep.handle(owner, json("op", "input", "id", id, "ev", "bogus"));
+        ep.handle(stranger, json("op", "input", "id", id, "ev", "key", "key", "A"));
+        assertEquals(before, pf.to(near, "input").size(), "invalid events and non-owners are dropped");
+        ep.handle(owner, json("op", "input", "id", id, "ev", "nav", "url", "https://example.com/next"));
+        assertEquals("https://example.com/next", pf.last(near, "input").get("url"));
+    }
+
+    // ------------------------------------------------------------------ sync
+
+    @Test
+    void periodicSyncAndOnEnteringRange() {
+        UUID owner = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID walker = player("world", "off");
+        pf.positions.put(walker, new double[]{500, 70, 5});
+        ep.handle(owner, json("op", "hello"));
+        ep.handle(walker, json("op", "hello"));
+        place(owner, 1, 20, 70, 10, "north", 4, 3, URL);
+
+        ep.tick();
+        assertEquals(1, pf.to(owner, "sync").size(), "owner is in range: sync for the screen it came close to");
+        assertTrue(pf.to(walker, "sync").isEmpty(), "far away and before the 10 s period");
+        ep.tick();
+        assertEquals(1, pf.to(owner, "sync").size(), "not again while staying in range");
+        clock.addAndGet(10_000);
+        ep.tick();
+        assertEquals(2, pf.to(owner, "sync").size());
+        Map<String, Object> sync = pf.last(owner, "sync");
+        assertEquals(clock.get(), ((Number) sync.get("t")).longValue());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> e = ((List<Map<String, Object>>) sync.get("screens")).get(0);
+        assertEquals("playing", e.get("state"));
+        assertTrue(e.containsKey("pos_ms") && e.containsKey("t") && e.containsKey("id"));
+
+        int walkerBefore = pf.to(walker, "sync").size();
+        pf.positions.put(walker, new double[]{20, 70, 5});
+        clock.addAndGet(1000);
+        ep.tick();
+        assertEquals(walkerBefore + 1, pf.to(walker, "sync").size(), "sync when entering the area");
+        ep.tick();
+        assertEquals(walkerBefore + 1, pf.to(walker, "sync").size(), "not again while staying");
+    }
+
+    @Test
+    void blockedRuleAndGarbageAreIgnored() {
+        UUID p = pf.join("world", ScreenEndpoint.PERM_ADMIN);
+        pf.rules.get(p).put("screen", ModRule.block("no"));
+        ep.handle(p, json("op", "place", "rid", Long.valueOf(1), "block", blk(20, 70, 10), "face", "north",
+                "w", Long.valueOf(4), "h", Long.valueOf(3), "url", URL));
+        assertEquals(0, store.size());
+        assertTrue(pf.to(p, null).isEmpty());
+        UUID q = player("world", "off", ScreenEndpoint.PERM_ADMIN);
+        ep.handle(q, "not json".getBytes(StandardCharsets.UTF_8));
+        ep.handle(q, json("op", "unknown_op"));
+        ep.handle(q, json("op", "place", "block", "oops", "face", "north", "w", Long.valueOf(1), "h", Long.valueOf(1)));
+        assertEquals(Boolean.FALSE, pf.last(q, "place_result").get("ok"));
+        assertEquals(0, store.size());
+    }
+}

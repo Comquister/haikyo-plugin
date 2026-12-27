@@ -98,6 +98,12 @@ permissions:
   haikyo.lod.sync:
     description: Lets the player receive server-side LOD sections (turns lod.server on for them). Needs mods.lod.server (or /haikyo lod on) too.
     default: op
+  haikyo.screen.admin:
+    description: Place world screens anywhere and edit, remove or control any screen (mods.screen).
+    default: op
+  haikyo.screen.place:
+    description: Place world screens where mods.screen allows it (vip_claim inside own claim, vip_world anywhere in the world).
+    default: op
   haikyo.tier.*:
     description: Permission tiers for mods.tiers (e.g. haikyo.tier.vip). Never granted by default.
     default: false

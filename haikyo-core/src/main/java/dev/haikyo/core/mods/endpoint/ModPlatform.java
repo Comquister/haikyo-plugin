@@ -60,4 +60,36 @@ public interface ModPlatform {
     void message(UUID playerId, String text);
 
     void log(String message);
+
+    // ------------------------------------------------------------------ world facts (screen@1)
+
+    /** {@code true} if this platform can answer the world/claim questions below (screen@1 is only offered then). */
+    default boolean supportsWorldFacts() {
+        return false;
+    }
+
+    /** {@code true} if the block is in a loaded chunk of {@code world} (platform world name) and is solid. */
+    default boolean isSolidLoaded(String world, int x, int y, int z) {
+        return false;
+    }
+
+    /** {@code true} if the block is in a loaded chunk and is not solid (air, plants, water: a screen may cover it). */
+    default boolean isAirLoaded(String world, int x, int y, int z) {
+        return false;
+    }
+
+    /** {@code true} if every cell ({@code {x, y, z}}) is loaded and not solid; platforms may batch the lookups. */
+    default boolean allAirLoaded(String world, java.util.List<int[]> cells) {
+        for (int[] c : cells) {
+            if (!isAirLoaded(world, c[0], c[1], c[2])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Land-claim integration, or {@code null} when the server has none. */
+    default ClaimProvider claimProvider() {
+        return null;
+    }
 }

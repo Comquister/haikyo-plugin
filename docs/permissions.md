@@ -29,6 +29,8 @@ Every query is written to `audit.log` with who asked, including queries made by 
 | `haikyo.jei.admin.<action>` (`haikyo.jei.admin.*`) | `op` | JEI admin buttons: `time`, `weather`, `gamemode`, `heal`, `tp_spawn`, `clear_inventory` (also needs `admin_tools: true`). |
 | `haikyo.map.teleport` | `op` | Teleport from the map when the rule has `map.teleport: server`. |
 | `haikyo.map.drawings.moderate` | `op` | Edit or erase anyone's shared drawings. |
+| `haikyo.screen.admin` | `op` | World screens: place anywhere and edit/remove/control any screen (`mods.screen`). |
+| `haikyo.screen.place` | `op` | World screens: place where `mods.screen.place` allows (`vip_claim` inside own claim, `vip_world` anywhere). |
 | `haikyo.tier.*` | `false` | Conventional prefix for `mods.tiers[].permission`; every tier permission is declared `default: false`. |
 
 On Fabric, these nodes are resolved through LuckPerms when installed; otherwise op level 2 grants the `op`

@@ -218,6 +218,7 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
     private void enableModsV2(HaikyoConfig cfg) {
         declareTierPermissions(cfg);
         this.modPlatform = new PaperModPlatform(sessions, () -> localization, getLogger());
+        modPlatform.attach(this);
         this.lodWorlds = new PaperLodWorlds(this, () -> sessions.config().serverId());
         sessions.setEffectiveRulesResolver(playerId -> {
             final Player p = Bukkit.getPlayer(playerId);

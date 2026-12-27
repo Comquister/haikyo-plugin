@@ -34,6 +34,7 @@ public final class ModsV2Params {
     public static final String MAP = "map";
     public static final String REPLAY = "replay";
     public static final String LOD = "lod";
+    public static final String SCREEN = "screen";
 
     private static final Map<String, Map<String, Object>> DEFAULTS = new LinkedHashMap<String, Map<String, Object>>();
 
@@ -87,6 +88,16 @@ public final class ModsV2Params {
         lod.put("server_radius", Long.valueOf(128));
         lod.put("shaders_shadow", Boolean.TRUE);
         DEFAULTS.put(LOD, Collections.unmodifiableMap(lod));
+
+        Map<String, Object> screen = new LinkedHashMap<String, Object>();
+        screen.put("place", "off");
+        screen.put("max_per_player", Long.valueOf(4));
+        screen.put("max_w", Long.valueOf(16));
+        screen.put("max_h", Long.valueOf(9));
+        screen.put("range", Long.valueOf(48));
+        screen.put("domains", Collections.emptyList());
+        screen.put("admin", Boolean.FALSE);
+        DEFAULTS.put(SCREEN, Collections.unmodifiableMap(screen));
     }
 
     private ModsV2Params() {

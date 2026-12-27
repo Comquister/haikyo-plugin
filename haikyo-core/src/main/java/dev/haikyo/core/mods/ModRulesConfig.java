@@ -83,8 +83,16 @@ public final class ModRulesConfig {
     private final Map<String, ModRule> base;
     private final Map<String, Map<String, RuleOverride>> worlds;
     private final List<Tier> tiers;
+    private final ModsV2Config.ScreenCfg screen;
 
     public ModRulesConfig(Map<String, ModRule> base, Map<String, Map<String, RuleOverride>> worlds, List<Tier> tiers) {
+        this(base, worlds, tiers, null);
+    }
+
+    /** @param screen {@code mods.screen}; when enabled the resolver derives the {@code screen} rule from it */
+    public ModRulesConfig(Map<String, ModRule> base, Map<String, Map<String, RuleOverride>> worlds, List<Tier> tiers,
+                          ModsV2Config.ScreenCfg screen) {
+        this.screen = screen;
         this.base = base == null ? Collections.<String, ModRule>emptyMap()
                 : Collections.unmodifiableMap(new LinkedHashMap<String, ModRule>(base));
         Map<String, Map<String, RuleOverride>> w = new LinkedHashMap<String, Map<String, RuleOverride>>();
@@ -104,6 +112,8 @@ public final class ModRulesConfig {
     public Map<String, ModRule> base() { return base; }
     public Map<String, Map<String, RuleOverride>> worlds() { return worlds; }
     public List<Tier> tiers() { return tiers; }
+    /** {@code mods.screen}, or {@code null} when not configured. */
+    public ModsV2Config.ScreenCfg screen() { return screen; }
 
     /** Every permission node referenced by tiers (for platforms that pre-register permissions). */
     public List<String> tierPermissions() {
@@ -143,7 +153,7 @@ public final class ModRulesConfig {
                 tiers.add(new Tier(perm, parseOverrides(JsonCodec.asObject(tm, "rules"))));
             }
         }
-        return new ModRulesConfig(base, worlds, tiers);
+        return new ModRulesConfig(base, worlds, tiers, ModsV2Config.parseScreen(modsSection));
     }
 
     @SuppressWarnings("unchecked")
