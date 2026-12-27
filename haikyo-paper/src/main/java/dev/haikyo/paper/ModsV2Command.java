@@ -100,6 +100,51 @@ final class ModsV2Command {
 
     // ------------------------------------------------------------------ lod
 
+    /** Persists {@code mods.lod.server} in config.yml (edits only that line, keeps comments). */
+    private void writeLodServerKey(boolean on) throws java.io.IOException {
+        java.nio.file.Path f = plugin.getDataFolder().toPath().resolve("config.yml");
+        java.util.List<String> lines = new java.util.ArrayList<String>(
+                java.nio.file.Files.readAllLines(f, java.nio.charset.StandardCharsets.UTF_8));
+        int lodAt = -1;
+        boolean inMods = false;
+        for (int i = 0; i < lines.size(); i++) {
+            String l = lines.get(i);
+            if (l.startsWith("mods:")) {
+                inMods = true;
+            } else if (!l.isEmpty() && !l.startsWith(" ") && !l.startsWith("#")) {
+                inMods = false;
+            }
+            if (inMods && l.startsWith("  lod:")) {
+                lodAt = i;
+                break;
+            }
+        }
+        if (lodAt < 0) {
+            throw new java.io.IOException("mods.lod not found");
+        }
+        int end = lines.size();
+        for (int i = lodAt + 1; i < lines.size(); i++) {
+            String l = lines.get(i);
+            if (!l.isEmpty() && !l.startsWith("    ") && !l.startsWith("#")) {
+                end = i;
+                break;
+            }
+        }
+        String value = "    server: " + on;
+        boolean done = false;
+        for (int i = lodAt + 1; i < end; i++) {
+            if (lines.get(i).startsWith("    server:")) {
+                lines.set(i, value);
+                done = true;
+                break;
+            }
+        }
+        if (!done) {
+            lines.add(lodAt + 1, value);
+        }
+        java.nio.file.Files.write(f, lines, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     void lod(CommandSender sender, String[] args) {
         if (!sender.hasPermission(PERM_LOD)) {
             out.send(sender, "command.no_permission");
@@ -108,6 +153,24 @@ final class ModsV2Command {
         ModsV2Service svc = service();
         if (svc == null || !svc.lodEnabled()) {
             out.send(sender, "command.lod.disabled");
+            return;
+        }
+        String first = args.length < 2 ? "" : args[1].toLowerCase(Locale.ROOT);
+        if (first.equals("on") || first.equals("off") || first.equals("state")) {
+            LodService ls = svc.lodService();
+            if (!first.equals("state")) {
+                boolean on = first.equals("on");
+                ls.setServerSync(on);
+                try {
+                    writeLodServerKey(on);
+                } catch (java.io.IOException e) {
+                    out.send(sender, "command.lod.sync_save_failed", String.valueOf(e.getMessage()));
+                }
+                plugin.getLogger().info("LOD server sync turned " + (on ? "ON" : "OFF") + " by " + sender.getName());
+                out.send(sender, on ? "command.lod.sync_on" : "command.lod.sync_off");
+            }
+            out.send(sender, "command.lod.sync_state", ls.serverSyncEnabled() ? "ON" : "OFF",
+                    ls.sectionsSent(), ls.bytesSent());
             return;
         }
         if (args.length < 3) {
@@ -430,7 +493,7 @@ final class ModsV2Command {
                 if (!sender.hasPermission(PERM_LOD)) {
                     break;
                 }
-                if (args.length == 2) return Arrays.asList("pregen", "purge", "status", "cancel");
+                if (args.length == 2) return Arrays.asList("on", "off", "state", "pregen", "purge", "status", "cancel");
                 if (args.length == 3) return worlds;
                 if (args.length == 4 && "pregen".equalsIgnoreCase(args[1])) return Arrays.asList("64", "128", "256", "512");
                 break;

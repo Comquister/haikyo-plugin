@@ -144,6 +144,7 @@ public final class ModsV2Config {
 
     public static final class Lod {
         private final boolean enabled;
+        private final boolean server;
         private final boolean pregenerate;
         private final int pregenerateRadius;
         private final int threads;
@@ -159,7 +160,15 @@ public final class ModsV2Config {
         public Lod(boolean enabled, boolean pregenerate, int pregenerateRadius, int threads, int levels,
                    int memoryCacheMb, int maxChunkLoads, int maxQueuePerPlayer, int maxInflightPerPlayer,
                    int maxPending, int busyRetryMs, int invalidateSeconds) {
+            this(enabled, false, pregenerate, pregenerateRadius, threads, levels, memoryCacheMb, maxChunkLoads,
+                    maxQueuePerPlayer, maxInflightPerPlayer, maxPending, busyRetryMs, invalidateSeconds);
+        }
+
+        public Lod(boolean enabled, boolean server, boolean pregenerate, int pregenerateRadius, int threads,
+                   int levels, int memoryCacheMb, int maxChunkLoads, int maxQueuePerPlayer,
+                   int maxInflightPerPlayer, int maxPending, int busyRetryMs, int invalidateSeconds) {
             this.enabled = enabled;
+            this.server = server;
             this.pregenerate = pregenerate;
             this.pregenerateRadius = pregenerateRadius;
             this.threads = threads;
@@ -174,6 +183,8 @@ public final class ModsV2Config {
         }
 
         public boolean enabled() { return enabled; }
+        /** Server-wide switch for sending LOD sections to players ({@code mods.lod.server}, default off). */
+        public boolean server() { return server; }
         public boolean pregenerate() { return pregenerate; }
         /** Radius in chunks around the world spawn. */
         public int pregenerateRadius() { return pregenerateRadius; }
@@ -291,6 +302,7 @@ public final class ModsV2Config {
         Map<String, Object> l = obj(mods, "lod");
         Lod lod = new Lod(
                 bool(l, "enabled", true),
+                bool(l, "server", false),
                 bool(l, "pregenerate", false),
                 clamp(integer(l, "pregenerate_radius", 512), 0, 100_000),
                 clamp(integer(l, "threads", 2), 1, 32),

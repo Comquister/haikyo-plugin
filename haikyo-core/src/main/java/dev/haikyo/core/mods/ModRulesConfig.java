@@ -63,6 +63,9 @@ public final class ModRulesConfig {
         }
     }
 
+    /** Permission node that turns on {@code lod.server} for a player (built-in tier). */
+    public static final String LOD_SYNC_PERMISSION = "haikyo.lod.sync";
+
     /** One {@code mods.tiers} entry. */
     public static final class Tier {
         private final String permission;
@@ -123,6 +126,13 @@ public final class ModRulesConfig {
             }
         }
         List<Tier> tiers = new ArrayList<Tier>();
+        // Built-in first tier: whoever has haikyo.lod.sync gets the server-side LOD (radius/kbps still
+        // come from the rule); configured tiers below can still override. Ops have it by default.
+        Map<String, Object> lodSync = new LinkedHashMap<String, Object>();
+        lodSync.put("server", Boolean.TRUE);
+        Map<String, RuleOverride> lodSyncRules = new LinkedHashMap<String, RuleOverride>();
+        lodSyncRules.put(ModsV2Params.LOD, new RuleOverride(null, lodSync, null));
+        tiers.add(new Tier(LOD_SYNC_PERMISSION, lodSyncRules));
         for (Object item : JsonCodec.asList(modsSection, "tiers")) {
             if (item instanceof Map<?, ?>) {
                 Map<String, Object> tm = (Map<String, Object>) item;

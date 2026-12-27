@@ -95,6 +95,9 @@ permissions:
   haikyo.map.drawings.moderate:
     description: Edit or erase any player's shared map drawings.
     default: op
+  haikyo.lod.sync:
+    description: Lets the player receive server-side LOD sections (turns lod.server on for them). Needs mods.lod.server (or /haikyo lod on) too.
+    default: op
   haikyo.tier.*:
     description: Permission tiers for mods.tiers (e.g. haikyo.tier.vip). Never granted by default.
     default: false

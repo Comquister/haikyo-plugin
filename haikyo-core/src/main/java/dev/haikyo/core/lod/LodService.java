@@ -39,6 +39,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -113,6 +114,10 @@ public final class LodService {
     private final ConcurrentHashMap<String, LodWorldAccess> knownWorlds = new ConcurrentHashMap<String, LodWorldAccess>();
     private final ConcurrentHashMap<String, Pregen> pregens = new ConcurrentHashMap<String, Pregen>();
     private final AtomicBoolean flushing = new AtomicBoolean();
+    /** Server-wide switch for serving LOD sections ({@code mods.lod.server}); off until turned on. */
+    private final AtomicBoolean serverSync = new AtomicBoolean();
+    private final AtomicLong bytesSent = new AtomicLong();
+    private final AtomicLong sectionsSent = new AtomicLong();
 
     public LodService(Platform platform, LodGenerator generator, Settings settings, LongSupplier nanoClock) {
         this.platform = platform;
@@ -167,8 +172,33 @@ public final class LodService {
         return !ModsV2Params.bool(lodParams(playerId), "enabled");
     }
 
+    /** Whether the server-wide switch is on (see {@link #setServerSync(boolean)}). */
+    public boolean serverSyncEnabled() {
+        return serverSync.get();
+    }
+
+    /**
+     * Turns serving on or off for the whole server, effective at once and without a restart. Off:
+     * {@code want} is ignored, every queue and pending block is dropped, nothing more is sent.
+     */
+    public void setServerSync(boolean on) {
+        serverSync.set(on);
+        if (!on) {
+            for (PlayerState st : players.values()) {
+                synchronized (st) {
+                    st.clearQueue();
+                }
+            }
+        }
+    }
+
+    /** Total bytes of {@code 0xB1} blocks sent since start. */
+    public long bytesSent() { return bytesSent.get(); }
+
+    public long sectionsSent() { return sectionsSent.get(); }
+
     public boolean serverAllowed(UUID playerId) {
-        return !modBlocked(playerId) && ModsV2Params.bool(lodParams(playerId), "server");
+        return serverSync.get() && !modBlocked(playerId) && ModsV2Params.bool(lodParams(playerId), "server");
     }
 
     private void onHello(UUID playerId, Map<String, Object> obj) {
@@ -429,8 +459,14 @@ public final class LodService {
                 toGenerate.add(req);
             }
         }
+        if (!serverSync.get()) {
+            return;
+        }
         for (LodCodec.Block b : toSend) {
-            platform.send(playerId, b.bytes());
+            if (platform.send(playerId, b.bytes())) {
+                bytesSent.addAndGet(b.bytes().length);
+                sectionsSent.incrementAndGet();
+            }
         }
         for (final Request req : toGenerate) {
             final String folder = w.folderName();

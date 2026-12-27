@@ -37,6 +37,12 @@ import java.util.Properties;
 public final class LodCache {
     private final Path baseDir;
     private final long maxMemoryBytes;
+    /**
+     * Section file extension. {@code .s1} = surface-only content; the old full-volume {@code .b1}
+     * files are never read again, so nothing underground can be served from an older cache.
+     */
+    static final String EXT = ".s1";
+
     private final LinkedHashMap<String, LodCodec.Block> memory = new LinkedHashMap<String, LodCodec.Block>(1024, 0.75f, true);
     private long memoryBytes;
 
@@ -61,7 +67,7 @@ public final class LodCache {
         return worldDir(world)
                 .resolve("L" + key.level())
                 .resolve((key.sx() >> 5) + "_" + (key.sz() >> 5))
-                .resolve(key.sx() + "_" + key.sy() + "_" + key.sz() + ".b1");
+                .resolve(key.sx() + "_" + key.sy() + "_" + key.sz() + EXT);
     }
 
     public static String sanitize(String world) {
@@ -234,7 +240,7 @@ public final class LodCache {
             Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (file.getFileName().toString().endsWith(".b1")) {
+                    if (file.getFileName().toString().endsWith(EXT)) {
                         n[0]++;
                     }
                     return FileVisitResult.CONTINUE;

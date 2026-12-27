@@ -32,4 +32,24 @@ public interface LodChunkData {
     int skyLight(int x, int y, int z);
 
     int blockLight(int x, int y, int z);
+
+    /**
+     * Y of the topmost non-air block of the column (the one exposed to the sky), or
+     * {@code Integer.MIN_VALUE} when the column is all air. Platforms with a heightmap should override
+     * this; the default scans downwards.
+     */
+    default int surfaceY(int x, int z, int minY, int maxY) {
+        for (int y = maxY - 1; y >= minY; y--) {
+            String s = blockState(x, y, z);
+            if (!isAir(s)) {
+                return y;
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    static boolean isAir(String state) {
+        return state == null || state.startsWith("minecraft:air") || state.startsWith("minecraft:cave_air")
+                || state.startsWith("minecraft:void_air");
+    }
 }

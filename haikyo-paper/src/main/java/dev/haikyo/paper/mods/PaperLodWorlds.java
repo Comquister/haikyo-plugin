@@ -211,6 +211,19 @@ public final class PaperLodWorlds implements Function<UUID, LodWorldAccess> {
         }
 
         @Override
+        public int surfaceY(int x, int z, int minY, int maxY) {
+            try {
+                int y = snap.getHighestBlockYAt(x, z);
+                if (y < minY || y >= maxY || LodChunkData.isAir(blockState(x, y, z))) {
+                    return LodChunkData.super.surfaceY(x, z, minY, maxY);
+                }
+                return y;
+            } catch (RuntimeException e) {
+                return LodChunkData.super.surfaceY(x, z, minY, maxY);
+            }
+        }
+
+        @Override
         public String biome(int x, int y, int z) {
             try {
                 Object biome = SNAP_BIOME_3D != null ? SNAP_BIOME_3D.invoke(snap, x, y, z)

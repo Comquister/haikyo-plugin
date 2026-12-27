@@ -153,6 +153,15 @@ mods:
   # server: true. Cache: plugins/Haikyo/lod/<world>/.
   lod:
     enabled: true
+    # Server-wide switch for SENDING LOD sections to players (off by default). On also needs the
+    # player's lod rule to have server: true (tiers/permissions). Only the surface leaves the server:
+    # the top block of each column; nothing underground (ores, caves, bases) is ever sent.
+    # Who gets it: players with the permission node haikyo.lod.sync (give it to the groups you want in
+    # LuckPerms; ops have it by default). It sets lod.server: true for them, applied at once when their
+    # permissions change; server_radius and server_rate_kbps still apply, and a "lod" rule with
+    # action: block or enabled: false still wins.
+    # Toggle live with /haikyo lod on|off (writes this key) or edit it and /haikyo reload.
+    server: false
     # Pre-generate already generated chunks around the spawn at startup.
     pregenerate: false
     # Radius in chunks for the startup pre-generation (also /haikyo lod pregen <world> <radius>).

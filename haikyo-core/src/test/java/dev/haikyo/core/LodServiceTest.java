@@ -105,6 +105,7 @@ class LodServiceTest {
                 }
             };
             lod = new LodService(pf, gen, new LodService.Settings(5, 16, 8, 4096, 2000, 10.0, 1), now::get);
+            lod.setServerSync(true);
         }
 
         UUID player(boolean server) {
@@ -279,5 +280,28 @@ class LodServiceTest {
         assertTrue(cold.countFiles("world") >= 1);
         cold.purge("world");
         assertEquals(0, new LodCache(dir, 1L << 20).countFiles("world"));
+    }
+
+    @Test
+    void masterSwitchOffIgnoresWantAndDropsQueues(@TempDir Path dir) {
+        Harness h = new Harness(dir);
+        UUID p = h.player(true);
+        h.msg(p, "{\"op\":\"hello\"}");
+        h.lod.setServerSync(false);
+        h.msg(p, "{\"op\":\"want\",\"level\":0,\"sections\":[[0,2,0]]}");
+        h.ticks(3);
+        assertTrue(h.blocks(p).isEmpty());
+        assertEquals(0, h.world.loads.get());
+
+        h.lod.setServerSync(true);
+        h.msg(p, "{\"op\":\"want\",\"level\":0,\"sections\":[[0,2,0],[1,2,0],[2,2,0]]}");
+        h.lod.setServerSync(false); // turned off with work queued: dropped at once
+        h.ticks(5);
+        assertTrue(h.blocks(p).isEmpty());
+        assertEquals(0, h.lod.queueSize(p));
+        h.lod.setServerSync(true);
+        h.msg(p, "{\"op\":\"want\",\"level\":0,\"sections\":[[0,2,0]]}");
+        h.ticks(3);
+        assertEquals(1, h.blocks(p).size(), "back on, serving resumes without restart");
     }
 }

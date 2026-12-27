@@ -129,6 +129,7 @@ public final class ModsV2Service implements HaikyoModsApi {
         jei.reconfigure();
         map.reconfigure();
         lod.reconfigure(lodSettings(v2.lod()));
+        lod.setServerSync(v2.lod().server());
         jeiOn = toggle(jeiOn, v2.jei().enabled(), JeiEndpoint.MOD_ID, JeiEndpoint.VERSION, jei::handle);
         mapOn = toggle(mapOn, v2.map().enabled(), MapEndpoint.MOD_ID, MapEndpoint.VERSION, map::handle);
         replayOn = toggle(replayOn, v2.replay().enabled(), ReplayEndpoint.MOD_ID, ReplayEndpoint.VERSION, replay::handle);

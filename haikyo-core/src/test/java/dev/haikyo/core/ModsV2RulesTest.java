@@ -96,10 +96,11 @@ class ModsV2RulesTest {
         HaikyoConfig cfg = HaikyoConfig.fromYaml(SPEC_EXAMPLE);
         ModRulesConfig rc = cfg.modRulesConfig();
         assertEquals(4, rc.base().size());
-        assertEquals(2, rc.tiers().size());
-        assertEquals("haikyo.tier.vip", rc.tiers().get(0).permission());
+        assertEquals(3, rc.tiers().size()); // built-in haikyo.lod.sync + 2 configured
+        assertEquals("haikyo.lod.sync", rc.tiers().get(0).permission());
+        assertEquals("haikyo.tier.vip", rc.tiers().get(1).permission());
         assertTrue(rc.worlds().containsKey("world_pvp"));
-        assertEquals(Arrays.asList("haikyo.tier.vip", "haikyo.admin"), rc.tierPermissions());
+        assertEquals(Arrays.asList("haikyo.lod.sync", "haikyo.tier.vip", "haikyo.admin"), rc.tierPermissions());
         ModsV2Config v2 = cfg.modsV2();
         assertFalse(v2.lod().pregenerate());
         assertEquals(512, v2.lod().pregenerateRadius());
@@ -225,7 +226,7 @@ class ModsV2RulesTest {
     @Test
     void defaultConfigHasV2SectionsAndEmptyTiers() {
         HaikyoConfig cfg = HaikyoConfig.loadDefault();
-        assertTrue(cfg.modRulesConfig().tiers().isEmpty());
+        assertEquals(1, cfg.modRulesConfig().tiers().size()); // only the built-in haikyo.lod.sync
         assertTrue(cfg.modRulesConfig().worlds().isEmpty());
         ModsV2Config v2 = cfg.modsV2();
         assertTrue(v2.jei().enabled());

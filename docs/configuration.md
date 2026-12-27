@@ -155,6 +155,7 @@ A recording that is blocked (rule, `record: false`, `worlds` list) or longer tha
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Offer the endpoint; only players whose effective `lod` rule has `server: true` are served. |
+| `server` | `false` | Server-wide switch for sending sections (surface only: nothing underground is ever sent). Live: `/haikyo lod on\|off\|state`. Players also need `server: true` in their rule, which the permission node `haikyo.lod.sync` (default op) grants. |
 | `pregenerate` / `pregenerate_radius` | `false` / `512` | Voxelize already generated chunks around spawn at startup (radius in chunks). |
 | `threads` | `2` | Voxelizer threads (restart to change). |
 | `levels` | `5` | Detail levels offered (level 0 = 32^3 blocks per section). |
