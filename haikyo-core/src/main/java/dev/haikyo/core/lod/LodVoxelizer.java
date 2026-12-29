@@ -108,7 +108,9 @@ public final class LodVoxelizer {
 
     private static int neighbour(int[] top, int x, int z, int self) {
         if (x < 0 || x > 31 || z < 0 || z > 31) {
-            return self;
+            // Outside this section nothing is known about the neighbour: the face is filled as deep as
+            // allowed (placeholder stone, inside this column), so a cliff on the border has no crack.
+            return self - MAX_FILL;
         }
         int n = top[x + z * 32];
         return n == Integer.MIN_VALUE ? self : n;

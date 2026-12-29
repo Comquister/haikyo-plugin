@@ -63,6 +63,62 @@ class LodSurfaceTest {
         return LodVoxelizer.voxelize(new LodSectionKey(0, sx, sy, sz), c, -64, 320);
     }
 
+    /** Flat ground at y=70 with a plant on every column; the heightmap (surfaceY) stops at the plant. */
+    static final class MeadowChunk implements LodChunkData {
+        final int ground;
+
+        MeadowChunk(int ground) { this.ground = ground; }
+
+        @Override
+        public String blockState(int x, int y, int z) {
+            if (y > ground + 1) return "minecraft:air";
+            if (y == ground + 1) return x % 2 == 0 ? "minecraft:short_grass" : "minecraft:poppy";
+            if (y == ground) return "minecraft:grass_block[snowy=false]";
+            return "minecraft:stone";
+        }
+
+        @Override public String biome(int x, int y, int z) { return "minecraft:plains"; }
+        @Override public int skyLight(int x, int y, int z) { return y > ground ? 15 : 0; }
+        @Override public int blockLight(int x, int y, int z) { return 0; }
+    }
+
+    @Test
+    void aPlantIsNeverTheSurfaceAndTheBlockUnderItIsSent() {
+        LodChunkData[] c = new LodChunkData[4];
+        for (int i = 0; i < 4; i++) c[i] = new MeadowChunk(70);
+        // 64..95 holds the ground at 70 and the plants at 71.
+        LodSection s = LodVoxelizer.voxelize(new LodSectionKey(0, 0, 2, 0), c, -64, 320);
+        for (int z = 0; z < 32; z++) {
+            for (int x = 0; x < 32; x++) {
+                assertEquals("minecraft:grass_block[snowy=false]", s.blockAt(LodSection.index(x, 70 - 64, z)), "ground at " + x + "," + z);
+                assertEquals("minecraft:air", s.blockAt(LodSection.index(x, 71 - 64, z)), "the plant is left out at " + x + "," + z);
+            }
+        }
+        assertFalse(LodChunkData.isGround("minecraft:short_grass"));
+        assertFalse(LodChunkData.isGround("minecraft:red_tulip"));
+        assertFalse(LodChunkData.isGround("minecraft:oak_sapling"));
+        assertFalse(LodChunkData.isGround("minecraft:air"));
+        assertTrue(LodChunkData.isGround("minecraft:grass_block[snowy=false]"));
+        assertTrue(LodChunkData.isGround("minecraft:oak_leaves[distance=1]"));
+        assertTrue(LodChunkData.isGround("minecraft:water"));
+        assertTrue(LodChunkData.isGround("minecraft:snow"));
+    }
+
+    @Test
+    void aCliffOnTheBorderOfASectionHasNoCrack() {
+        // 80 high everywhere in this section: the section next to it is lower, which is not known
+        // here, so the border columns are filled deep (stone, never the real blocks).
+        LodChunkData[] c = new LodChunkData[4];
+        for (int i = 0; i < 4; i++) c[i] = new MeadowChunk(80);
+        LodSection s = LodVoxelizer.voxelize(new LodSectionKey(0, 0, 1, 0), c, -64, 320);
+        for (int y = 32; y < 64; y++) {
+            assertEquals("minecraft:stone", s.blockAt(LodSection.index(31, y - 32, 10)), "crack on the east border at y=" + y);
+            assertEquals("minecraft:stone", s.blockAt(LodSection.index(0, y - 32, 10)), "crack on the west border at y=" + y);
+        }
+        // Inside, under flat ground, nothing is sent: it would be buried.
+        assertEquals("minecraft:air", s.blockAt(LodSection.index(15, 40 - 32, 10)));
+    }
+
     @Test
     void noBuriedBlockEverAppearsInAnySection() {
         Set<String> seen = new HashSet<String>();
@@ -92,8 +148,11 @@ class LodSurfaceTest {
         }
         // deep sections (below any surface cliff) carry nothing but air
         assertTrue(voxel(0, -2, 0).isAllAir());
-        assertTrue(voxel(0, -1, 0).isAllAir());
-        assertTrue(voxel(0, 0, 0).isAllAir());
+        assertTrue(voxel(0, -1, 0).isAllAir() || voxel(0, -1, 0).blockPalette().stream()
+                .allMatch(b -> b.equals("minecraft:air") || b.equals("minecraft:stone")));
+        // (only the placeholder stone of a border cliff face may reach down to y=0, never a real block)
+        assertTrue(voxel(0, 0, 0).isAllAir() || voxel(0, 0, 0).blockPalette().stream()
+                .allMatch(b -> b.equals("minecraft:air") || b.equals("minecraft:stone")));
         // per column: exactly one non-filler, non-air block (the top)
         for (int sy = 1; sy <= 3; sy++) {
             LodSection s = voxel(1, sy, 1);

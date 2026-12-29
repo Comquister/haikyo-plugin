@@ -217,7 +217,12 @@ public final class PaperLodWorlds implements Function<UUID, LodWorldAccess> {
                 if (y < minY || y >= maxY || LodChunkData.isAir(blockState(x, y, z))) {
                     return LodChunkData.super.surfaceY(x, z, minY, maxY);
                 }
-                return y;
+                // The heightmap stops at plants: the surface is the ground they stand on.
+                int floor = Math.max(minY, y - 48);
+                while (y >= floor && !LodChunkData.isGround(blockState(x, y, z))) {
+                    y--;
+                }
+                return y >= floor ? y : LodChunkData.super.surfaceY(x, z, minY, maxY);
             } catch (RuntimeException e) {
                 return LodChunkData.super.surfaceY(x, z, minY, maxY);
             }
