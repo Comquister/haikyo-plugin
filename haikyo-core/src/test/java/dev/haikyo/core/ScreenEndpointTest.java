@@ -601,4 +601,196 @@ class ScreenEndpointTest {
         assertEquals(Boolean.FALSE, pf.last(q, "place_result").get("ok"));
         assertEquals(0, store.size());
     }
+
+    // ------------------------------------------------------------------ scale
+
+    private Map<String, Object> placeScaled(UUID p, long rid, long x, Object scale) {
+        ep.handle(p, json("op", "place", "rid", Long.valueOf(rid), "block", blk(x, 70, 10), "face", "north",
+                "w", Long.valueOf(4), "h", Long.valueOf(3), "url", URL, "scale", scale));
+        return pf.last(p, "place_result");
+    }
+
+    @Test
+    void scaleOnPlaceAndEdit() {
+        UUID owner = player("world", "off", ScreenEndpoint.PERM_ADMIN);
+        UUID viewer = player("world", "off");
+        ep.handle(viewer, json("op", "hello"));
+
+        String plain = (String) place(owner, 1, 5, 70, 10, "north", 4, 3, URL).get("id");
+        assertEquals(100, store.get(plain).scale(), "default");
+        assertEquals(100L, ((Number) ((Map<?, ?>) pf.last(viewer, "screen_add").get("screen")).get("scale")).longValue());
+
+        Map<String, Object> ok = placeScaled(owner, 2, 20, Long.valueOf(250));
+        assertEquals(Boolean.TRUE, ok.get("ok"));
+        assertEquals(250, store.get((String) ok.get("id")).scale());
+        assertEquals(Boolean.TRUE, placeScaled(owner, 3, 30, Long.valueOf(25)).get("ok"));
+
+        for (Object bad : new Object[]{Long.valueOf(24), Long.valueOf(301), Double.valueOf(150.5), "150", Long.valueOf(-5), Boolean.TRUE}) {
+            assertEquals("screen.bad_scale", placeScaled(owner, 9, 40, bad).get("reason"), String.valueOf(bad));
+        }
+        assertEquals(3, store.size(), "no screen was created by a bad scale");
+
+        clock.addAndGet(5000);
+        long posBefore = store.get(plain).posMs();
+        long tBefore = store.get(plain).t();
+        ep.handle(owner, json("op", "edit", "rid", Long.valueOf(4), "id", plain, "scale", Long.valueOf(200)));
+        assertEquals(Boolean.TRUE, pf.last(owner, "edit_result").get("ok"));
+        assertEquals(200, store.get(plain).scale());
+        assertEquals(posBefore, store.get(plain).posMs(), "editing the zoom does not restart the video");
+        assertEquals(tBefore, store.get(plain).t());
+        assertEquals("playing", store.get(plain).state());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> upd = (Map<String, Object>) pf.last(viewer, "screen_update").get("screen");
+        assertEquals(200L, ((Number) upd.get("scale")).longValue());
+
+        for (Object bad : new Object[]{Long.valueOf(0), Long.valueOf(24), Long.valueOf(301), Double.valueOf(99.9), "100"}) {
+            ep.handle(owner, json("op", "edit", "rid", Long.valueOf(5), "id", plain, "scale", bad));
+            assertEquals("screen.bad_scale", pf.last(owner, "edit_result").get("reason"), String.valueOf(bad));
+        }
+        assertEquals(200, store.get(plain).scale());
+        ep.handle(owner, json("op", "edit", "rid", Long.valueOf(6), "id", plain, "scale", Long.valueOf(300)));
+        assertEquals(300, store.get(plain).scale());
+        ep.handle(owner, json("op", "edit", "rid", Long.valueOf(7), "id", plain, "scale", Long.valueOf(25)));
+        assertEquals(25, store.get(plain).scale());
+        ep.handle(viewer, json("op", "edit", "rid", Long.valueOf(8), "id", plain, "scale", Long.valueOf(100)));
+        assertEquals(Boolean.FALSE, pf.last(viewer, "edit_result").get("ok"));
+        assertEquals(25, store.get(plain).scale());
+    }
+
+    @Test
+    void scaleIsPersistedAndOldFilesReadAsHundred() throws Exception {
+        UUID p = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        String id = (String) placeScaled(p, 1, 20, Long.valueOf(175)).get("id");
+        ScreenStore again = new ScreenStore(dir);
+        again.load();
+        assertEquals(175, again.get(id).scale());
+
+        String owner = UUID.randomUUID().toString();
+        String old = "[{\"id\":\"s_old\",\"world\":\"world\",\"block\":[1,70,10],\"face\":\"north\",\"dx\":0,\"dy\":0,"
+                + "\"w\":2,\"h\":2,\"owner\":\"" + owner + "\",\"owner_name\":\"x\",\"url\":\"" + URL + "\","
+                + "\"state\":\"playing\",\"pos_ms\":0,\"t\":0},"
+                + "{\"id\":\"s_low\",\"world\":\"world\",\"block\":[5,70,10],\"face\":\"north\",\"w\":1,\"h\":1,"
+                + "\"owner\":\"" + owner + "\",\"scale\":5},"
+                + "{\"id\":\"s_high\",\"world\":\"world\",\"block\":[9,70,10],\"face\":\"north\",\"w\":1,\"h\":1,"
+                + "\"owner\":\"" + owner + "\",\"scale\":9999}]";
+        java.nio.file.Files.write(dir.resolve("screens.json"), old.getBytes(StandardCharsets.UTF_8));
+        ScreenStore loaded = new ScreenStore(dir);
+        loaded.load();
+        assertEquals(3, loaded.size());
+        assertEquals(100, loaded.get("s_old").scale(), "file without the field");
+        assertEquals(25, loaded.get("s_low").scale(), "clamped up");
+        assertEquals(300, loaded.get("s_high").scale(), "clamped down");
+        assertEquals(100L, ((Number) loaded.get("s_old").toJson().get("scale")).longValue());
+    }
+
+    // ------------------------------------------------------------------ text and key input
+
+    private UUID[] inputSetup() {
+        UUID owner = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID near = player("world", "off");
+        UUID far = player("world", "off");
+        UUID otherWorld = player("nether", "off");
+        UUID stranger = player("world", "off");
+        pf.positions.put(far, new double[]{500, 70, 5});
+        for (UUID u : new UUID[]{owner, near, far, otherWorld, stranger}) {
+            ep.handle(u, json("op", "hello"));
+        }
+        String id = (String) place(owner, 1, 20, 70, 10, "north", 4, 3, URL).get("id");
+        assertNotNull(id);
+        return new UUID[]{owner, near, far, otherWorld, stranger};
+    }
+
+    private String lastId() {
+        return store.all().get(store.all().size() - 1).id();
+    }
+
+    @Test
+    void textIsCleanedCappedAndRelayedInRangeOnly() {
+        UUID[] u = inputSetup();
+        UUID owner = u[0], near = u[1], far = u[2], otherWorld = u[3], stranger = u[4];
+        String id = lastId();
+
+        ep.handle(owner, json("op", "input", "id", id, "ev", "text", "text", "ol\u0007\u0000\u00e1 mundo"));
+        Map<String, Object> m = pf.last(near, "input");
+        assertEquals("text", m.get("ev"));
+        assertEquals(id, m.get("id"));
+        assertEquals("ol\u00e1 mundo", m.get("text"), "control characters stripped");
+        assertTrue(pf.to(owner, "input").isEmpty(), "not echoed to the sender");
+        assertTrue(pf.to(far, "input").isEmpty(), "out of range");
+        assertTrue(pf.to(otherWorld, "input").isEmpty(), "other world");
+
+        int before = pf.to(near, "input").size();
+        ep.handle(owner, json("op", "input", "id", id, "ev", "text", "text", ""));
+        ep.handle(owner, json("op", "input", "id", id, "ev", "text", "text", "\u0001\u0002"));
+        ep.handle(owner, json("op", "input", "id", id, "ev", "text"));
+        ep.handle(stranger, json("op", "input", "id", id, "ev", "text", "text", "hi"));
+        assertEquals(before, pf.to(near, "input").size(), "empty text and non-owners are dropped");
+
+        ep.handle(owner, json("op", "input", "id", id, "ev", "text", "text", repeat('a', 100)));
+        assertEquals(64, ((String) pf.last(near, "input").get("text")).length(), "at most 64 characters");
+    }
+
+    @Test
+    void keyIsLimitedToTheClosedSet() {
+        UUID[] u = inputSetup();
+        UUID owner = u[0], near = u[1];
+        String id = lastId();
+        String[] good = {"Backspace", "Enter", "Tab", "Delete", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp",
+                "ArrowDown", "Home", "End", "PageUp", "PageDown"};
+        for (String k : good) {
+            ep.handle(owner, json("op", "input", "id", id, "ev", "key", "key", k));
+            assertEquals(k, pf.last(near, "input").get("key"), k);
+        }
+        assertEquals(13, pf.to(near, "input").size());
+        clock.addAndGet(5000);
+        String[] bad = {"A", "a", "enter", "F5", "Control", "Shift", "Meta", "Space", " ", "", "Enter ", "ArrowLeft\u0000",
+                "Backspace;alert(1)", "Insert", "CapsLock"};
+        for (String k : bad) {
+            ep.handle(owner, json("op", "input", "id", id, "ev", "key", "key", k));
+        }
+        ep.handle(owner, json("op", "input", "id", id, "ev", "key"));
+        ep.handle(owner, json("op", "input", "id", id, "ev", "key", "key", Long.valueOf(13)));
+        assertEquals(13, pf.to(near, "input").size(), "nothing outside the set is relayed");
+    }
+
+    @Test
+    void textAndKeyHaveTheirOwnRateLimit() {
+        UUID[] u = inputSetup();
+        UUID owner = u[0], near = u[1];
+        String id = lastId();
+        for (int i = 0; i < 30; i++) {
+            ep.handle(owner, json("op", "input", "id", id, "ev", i % 2 == 0 ? "text" : "key",
+                    i % 2 == 0 ? "text" : "key", i % 2 == 0 ? "x" : "Enter"));
+        }
+        assertEquals(16, pf.to(near, "input").size(), "burst of 16 for text and keys together");
+        clock.addAndGet(1000);
+        for (int i = 0; i < 30; i++) {
+            ep.handle(owner, json("op", "input", "id", id, "ev", "key", "key", "Tab"));
+        }
+        assertEquals(16 + 8, pf.to(near, "input").size(), "then 8 per second");
+        // clicks and scrolls are not held back by the key limit
+        clock.addAndGet(1000);
+        ep.handle(owner, json("op", "input", "id", id, "ev", "click", "x", Double.valueOf(0.5), "y", Double.valueOf(0.5)));
+        assertEquals("click", pf.last(near, "input").get("ev"));
+    }
+
+    @Test
+    void scrollCarriesOptionalPosition() {
+        UUID[] u = inputSetup();
+        UUID owner = u[0], near = u[1];
+        String id = lastId();
+        ep.handle(owner, json("op", "input", "id", id, "ev", "scroll", "dy", Long.valueOf(-120), "x", Double.valueOf(0.25),
+                "y", Double.valueOf(0.75)));
+        Map<String, Object> m = pf.last(near, "input");
+        assertEquals(0.25, ((Number) m.get("x")).doubleValue(), 1e-9);
+        assertEquals(0.75, ((Number) m.get("y")).doubleValue(), 1e-9);
+        ep.handle(owner, json("op", "input", "id", id, "ev", "scroll", "dy", Long.valueOf(10)));
+        m = pf.last(near, "input");
+        assertFalse(m.containsKey("x") || m.containsKey("y"), "position is optional");
+        ep.handle(owner, json("op", "input", "id", id, "ev", "scroll", "dy", Long.valueOf(10), "x", Double.valueOf(7.0),
+                "y", Double.valueOf(-1.0)));
+        m = pf.last(near, "input");
+        assertFalse(m.containsKey("x") || m.containsKey("y"), "out of 0..1 is left out");
+        assertEquals(10.0, ((Number) m.get("dy")).doubleValue(), 1e-9);
+    }
 }

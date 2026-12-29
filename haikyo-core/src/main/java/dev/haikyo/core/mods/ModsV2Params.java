@@ -96,6 +96,7 @@ public final class ModsV2Params {
         screen.put("max_h", Long.valueOf(9));
         screen.put("range", Long.valueOf(48));
         screen.put("domains", Collections.emptyList());
+        screen.put("max_active", Long.valueOf(2));
         screen.put("admin", Boolean.FALSE);
         DEFAULTS.put(SCREEN, Collections.unmodifiableMap(screen));
     }

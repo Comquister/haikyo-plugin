@@ -20,6 +20,7 @@ package dev.haikyo.core.mods.endpoint;
 import dev.haikyo.core.util.JsonCodec;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -34,6 +35,9 @@ import java.util.UUID;
 public final class Screen {
     public static final String PLAYING = "playing";
     public static final String PAUSED = "paused";
+    public static final int MIN_SCALE = 25;
+    public static final int MAX_SCALE = 300;
+    public static final int DEFAULT_SCALE = 100;
 
     private final String id;
     private final String world;
@@ -51,9 +55,26 @@ public final class Screen {
     private final String state;
     private final long posMs;
     private final long t;
+    private final int scale;
+    private final boolean isPublic;
+    private final String home;
+    private final List<String> domains;
+    /** In memory only: who controls a public screen now, since when and the last activity (server millis). */
+    private final UUID controller;
+    private final String controllerName;
+    private final long controlSince;
+    private final long lastActive;
 
     public Screen(String id, String world, int x, int y, int z, String face, int dx, int dy, int w, int h,
                   UUID owner, String ownerName, String url, String state, long posMs, long t) {
+        this(id, world, x, y, z, face, dx, dy, w, h, owner, ownerName, url, state, posMs, t, DEFAULT_SCALE,
+                false, "", Collections.<String>emptyList(), null, "", 0L, 0L);
+    }
+
+    public Screen(String id, String world, int x, int y, int z, String face, int dx, int dy, int w, int h,
+                  UUID owner, String ownerName, String url, String state, long posMs, long t, int scale,
+                  boolean isPublic, String home, List<String> domains, UUID controller, String controllerName,
+                  long controlSince, long lastActive) {
         this.id = id;
         this.world = world;
         this.x = x;
@@ -70,6 +91,15 @@ public final class Screen {
         this.state = state;
         this.posMs = posMs;
         this.t = t;
+        this.scale = clampScale(scale);
+        this.isPublic = isPublic;
+        this.home = home == null ? "" : home;
+        this.domains = domains == null ? Collections.<String>emptyList()
+                : Collections.unmodifiableList(new ArrayList<String>(domains));
+        this.controller = controller;
+        this.controllerName = controllerName == null ? "" : controllerName;
+        this.controlSince = controlSince;
+        this.lastActive = lastActive;
     }
 
     public String id() { return id; }
@@ -88,18 +118,76 @@ public final class Screen {
     public String state() { return state; }
     public long posMs() { return posMs; }
     public long t() { return t; }
+    public int scale() { return scale; }
+    public boolean isPublic() { return isPublic; }
+    public String home() { return home; }
+    public List<String> domains() { return domains; }
+    public UUID controller() { return controller; }
+    public String controllerName() { return controllerName; }
+    public long controlSince() { return controlSince; }
+    public long lastActive() { return lastActive; }
+
+    public static int clampScale(int v) {
+        return Math.max(MIN_SCALE, Math.min(MAX_SCALE, v));
+    }
+
+    private Screen copy(int dx, int dy, int w, int h, String url, String state, long posMs, long t, int scale,
+                        String home, List<String> domains, UUID controller, String controllerName,
+                        long controlSince, long lastActive) {
+        return new Screen(id, world, x, y, z, face, dx, dy, w, h, owner, ownerName, url, state, posMs, t, scale,
+                isPublic, home, domains, controller, controllerName, controlSince, lastActive);
+    }
 
     public Screen withGeometry(int dx, int dy, int w, int h) {
-        return new Screen(id, world, x, y, z, face, dx, dy, w, h, owner, ownerName, url, state, posMs, t);
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, controller, controllerName,
+                controlSince, lastActive);
     }
 
     public Screen withUrl(String url) {
-        return new Screen(id, world, x, y, z, face, dx, dy, w, h, owner, ownerName, url, state, posMs, t);
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, controller, controllerName,
+                controlSince, lastActive);
     }
 
     /** New playback state: {@code posMs} is the position at server time {@code t}. */
     public Screen withPlayback(String state, long posMs, long t) {
-        return new Screen(id, world, x, y, z, face, dx, dy, w, h, owner, ownerName, url, state, posMs, t);
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, controller, controllerName,
+                controlSince, lastActive);
+    }
+
+    public Screen withScale(int scale) {
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, controller, controllerName,
+                controlSince, lastActive);
+    }
+
+    /** A public screen (or not) with its home page and domain list. */
+    public Screen withPublic(boolean isPublic, String home, List<String> domains) {
+        return new Screen(id, world, x, y, z, face, dx, dy, w, h, owner, ownerName, url, state, posMs, t, scale,
+                isPublic, home, domains, controller, controllerName, controlSince, lastActive);
+    }
+
+    public Screen withHome(String home) {
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, controller, controllerName,
+                controlSince, lastActive);
+    }
+
+    public Screen withDomains(List<String> domains) {
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, controller, controllerName,
+                controlSince, lastActive);
+    }
+
+    /** {@code who} takes control at {@code now}. */
+    public Screen withController(UUID who, String name, long now) {
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, who, name, now, now);
+    }
+
+    /** Nobody controls it any more; {@code now} starts the "back to home" timer. */
+    public Screen withoutController(long now) {
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, null, "", 0L, now);
+    }
+
+    public Screen withLastActive(long now) {
+        return copy(dx, dy, w, h, url, state, posMs, t, scale, home, domains, controller, controllerName,
+                controlSince, now);
     }
 
     // ------------------------------------------------------------------ geometry
@@ -157,6 +245,15 @@ public final class Screen {
     // ------------------------------------------------------------------ JSON
 
     public Map<String, Object> toJson() {
+        return toJson(true);
+    }
+
+    /** What goes to {@code screens.json}: no controller (memory only). */
+    public Map<String, Object> toStoredJson() {
+        return toJson(false);
+    }
+
+    private Map<String, Object> toJson(boolean withController) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("id", id);
         m.put("world", world);
@@ -176,6 +273,18 @@ public final class Screen {
         m.put("state", state);
         m.put("pos_ms", Long.valueOf(posMs));
         m.put("t", Long.valueOf(t));
+        m.put("scale", Long.valueOf(scale));
+        if (isPublic) {
+            m.put("public", Boolean.TRUE);
+            if (withController && controller != null) {
+                m.put("controller", controller.toString());
+                m.put("controller_name", controllerName);
+            }
+            if (!home.isEmpty()) {
+                m.put("home", home);
+            }
+            m.put("domains", new ArrayList<Object>(domains));
+        }
         return m;
     }
 
@@ -202,11 +311,15 @@ public final class Screen {
                 return null;
             }
             String state = PAUSED.equals(JsonCodec.asString(m, "state", PAUSED)) ? PAUSED : PLAYING;
+            boolean pub = Boolean.TRUE.equals(m.get("public"));
+            List<String> doms = pub ? JsonCodec.asStringList(m, "domains") : Collections.<String>emptyList();
             return new Screen(id, world, ((Number) bl.get(0)).intValue(), ((Number) bl.get(1)).intValue(),
                     ((Number) bl.get(2)).intValue(), face, JsonCodec.asInt(m, "dx", 0), JsonCodec.asInt(m, "dy", 0),
                     w, h, UUID.fromString(JsonCodec.asString(m, "owner", "")),
                     JsonCodec.asString(m, "owner_name", ""), JsonCodec.asString(m, "url", ""), state,
-                    JsonCodec.asLong(m, "pos_ms", 0L), JsonCodec.asLong(m, "t", 0L));
+                    JsonCodec.asLong(m, "pos_ms", 0L), JsonCodec.asLong(m, "t", 0L),
+                    clampScale(JsonCodec.asInt(m, "scale", DEFAULT_SCALE)), pub,
+                    pub ? JsonCodec.asString(m, "home", "") : "", doms, null, "", 0L, 0L);
         } catch (RuntimeException e) {
             return null;
         }

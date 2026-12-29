@@ -86,10 +86,22 @@ public final class ScreenStore {
         return out;
     }
 
+    /** Private screens of {@code owner}: public screens do not count against a player's limit. */
     public synchronized int countByOwner(UUID owner) {
         int n = 0;
         for (Screen s : screens.values()) {
-            if (s.owner().equals(owner)) {
+            if (s.owner().equals(owner) && !s.isPublic()) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Screens of a world; {@code publicOnly} counts only the public ones. */
+    public synchronized int countInWorld(String world, boolean publicOnly) {
+        int n = 0;
+        for (Screen s : screens.values()) {
+            if (s.world().equals(world) && (!publicOnly || s.isPublic())) {
                 n++;
             }
         }
@@ -142,6 +154,13 @@ public final class ScreenStore {
         return true;
     }
 
+    /** Replaces a screen without saving: for state that lives in memory only (controller, activity). */
+    public synchronized void putMemory(Screen s) {
+        if (screens.containsKey(s.id())) {
+            screens.put(s.id(), s);
+        }
+    }
+
     public synchronized Screen remove(String id) {
         Screen s = screens.remove(id);
         if (s != null) {
@@ -153,7 +172,7 @@ public final class ScreenStore {
     private void save() {
         List<Object> out = new ArrayList<Object>();
         for (Screen s : screens.values()) {
-            out.add(s.toJson());
+            out.add(s.toStoredJson());
         }
         try {
             Files.createDirectories(file.getParent());

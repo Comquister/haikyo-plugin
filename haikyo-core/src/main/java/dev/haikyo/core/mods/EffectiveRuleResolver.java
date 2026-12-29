@@ -119,6 +119,10 @@ public final class EffectiveRuleResolver {
     public static final String SCREEN_ADMIN = "haikyo.screen.admin";
     /** Permission node: may place where {@code mods.screen} allows ({@code vip_claim}, {@code vip_world}). */
     public static final String SCREEN_PLACE = "haikyo.screen.place";
+    /** Permission node: create, configure and remove public screens. */
+    public static final String SCREEN_PUBLIC_ADMIN = "haikyo.screen.public.admin";
+    /** Permission node: take control of a public screen (see {@code mods.screen.public.use_default}). */
+    public static final String SCREEN_PUBLIC_USE = "haikyo.screen.public.use";
 
     /**
      * {@code mods.screen} -> the per-player {@code screen} rule: config defaults of the player's world under any
@@ -141,9 +145,11 @@ public final class EffectiveRuleResolver {
         p.put("max_h", Long.valueOf(sc.maxH()));
         p.put("range", Long.valueOf(sc.range()));
         p.put("domains", new java.util.ArrayList<Object>(sc.domains()));
+        p.put("max_active", Long.valueOf(sc.maxActive()));
         if (existing != null) {
             p.putAll(existing.params());
         }
+        p.put("max_active", Long.valueOf(Math.max(1, Math.min(4, ModsV2Params.integer(p, "max_active")))));
         boolean admin = has(c, SCREEN_ADMIN);
         String mode = ModsV2Params.string(p, "place");
         if (admin) {

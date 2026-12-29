@@ -209,9 +209,27 @@ public final class ModsV2Config {
         private final int maxH;
         private final int range;
         private final List<String> domains;
+        private final int maxActive;
+        private final int maxPerWorld;
+        private final int publicMaxPerWorld;
+        private final int publicReach;
+        private final int publicIdleSeconds;
+        private final int publicMaxControlSeconds;
+        private final int publicHomeAfterSeconds;
+        private final boolean publicUseDefault;
+        private final List<String> publicDomains;
 
         public ScreenCfg(boolean enabled, String defaultPlace, Map<String, String> worlds, int maxPerPlayer,
                          int maxW, int maxH, int range, List<String> domains) {
+            this(enabled, defaultPlace, worlds, maxPerPlayer, maxW, maxH, range, domains, 2, 64, 16, 16, 120, 600,
+                    300, true, Collections.<String>emptyList());
+        }
+
+        public ScreenCfg(boolean enabled, String defaultPlace, Map<String, String> worlds, int maxPerPlayer,
+                         int maxW, int maxH, int range, List<String> domains, int maxActive, int maxPerWorld,
+                         int publicMaxPerWorld, int publicReach, int publicIdleSeconds,
+                         int publicMaxControlSeconds, int publicHomeAfterSeconds, boolean publicUseDefault,
+                         List<String> publicDomains) {
             this.enabled = enabled;
             this.defaultPlace = defaultPlace;
             this.worlds = Collections.unmodifiableMap(new LinkedHashMap<String, String>(worlds));
@@ -220,6 +238,15 @@ public final class ModsV2Config {
             this.maxH = maxH;
             this.range = range;
             this.domains = Java8Compat.copyOfList(domains);
+            this.maxActive = maxActive;
+            this.maxPerWorld = maxPerWorld;
+            this.publicMaxPerWorld = publicMaxPerWorld;
+            this.publicReach = publicReach;
+            this.publicIdleSeconds = publicIdleSeconds;
+            this.publicMaxControlSeconds = publicMaxControlSeconds;
+            this.publicHomeAfterSeconds = publicHomeAfterSeconds;
+            this.publicUseDefault = publicUseDefault;
+            this.publicDomains = Java8Compat.copyOfList(publicDomains);
         }
 
         public boolean enabled() { return enabled; }
@@ -231,6 +258,20 @@ public final class ModsV2Config {
         public int maxH() { return maxH; }
         public int range() { return range; }
         public List<String> domains() { return domains; }
+        /** Pages a client keeps open at once (1..4), sent in the {@code screen} rule. */
+        public int maxActive() { return maxActive; }
+        /** Screens per world, public ones included. */
+        public int maxPerWorld() { return maxPerWorld; }
+        public int publicMaxPerWorld() { return publicMaxPerWorld; }
+        /** Blocks within which a player may take control of a public screen. */
+        public int publicReach() { return publicReach; }
+        public int publicIdleSeconds() { return publicIdleSeconds; }
+        public int publicMaxControlSeconds() { return publicMaxControlSeconds; }
+        public int publicHomeAfterSeconds() { return publicHomeAfterSeconds; }
+        /** {@code true}: every player may take control; {@code false}: only {@code haikyo.screen.public.use}. */
+        public boolean publicUseDefault() { return publicUseDefault; }
+        /** Extra domain list every public screen obeys (empty = no extra limit). */
+        public List<String> publicDomains() { return publicDomains; }
 
         /** Place mode for a world (platform name or {@code minecraft:name} key), without player specifics. */
         public String placeFor(String world, String worldKey) {
@@ -264,6 +305,7 @@ public final class ModsV2Config {
         for (Map.Entry<String, Object> e : obj(sc, "worlds").entrySet()) {
             worlds.put(e.getKey(), place(e.getValue()));
         }
+        Map<String, Object> pub = obj(sc, "public");
         return new ScreenCfg(
                 bool(sc, "enabled", false),
                 place(sc.get("place")),
@@ -272,7 +314,16 @@ public final class ModsV2Config {
                 clamp(integer(sc, "max_w", 16), 1, 128),
                 clamp(integer(sc, "max_h", 9), 1, 128),
                 clamp(integer(sc, "range", 48), 1, 1024),
-                JsonCodec.asStringList(sc, "domains")
+                JsonCodec.asStringList(sc, "domains"),
+                clamp(integer(sc, "max_active", 2), 1, 4),
+                clamp(integer(sc, "max_per_world", 64), 0, 10_000),
+                clamp(integer(pub, "max_per_world", 16), 0, 10_000),
+                clamp(integer(pub, "reach", 16), 1, 256),
+                clamp(integer(pub, "idle_seconds", 120), 5, 86_400),
+                clamp(integer(pub, "max_control_seconds", 600), 10, 86_400),
+                clamp(integer(pub, "home_after_seconds", 300), 10, 86_400),
+                bool(pub, "use_default", true),
+                JsonCodec.asStringList(pub, "domains")
         );
     }
 
