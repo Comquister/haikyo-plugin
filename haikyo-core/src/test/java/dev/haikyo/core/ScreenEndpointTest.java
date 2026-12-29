@@ -805,6 +805,18 @@ class ScreenEndpointTest {
         return pf.last(p, "place_result");
     }
 
+    @Test
+    void aPublicScreenPlacedWithoutHomeGoesBackToTheAddressItWasPlacedWith() {
+        UUID padm = publicAdmin();
+        ep.handle(padm, json("op", "place", "rid", Long.valueOf(1), "block", blk(20, 70, 10), "face", "north",
+                "w", Long.valueOf(4), "h", Long.valueOf(3), "public", Boolean.TRUE, "url", URL));
+        Map<String, Object> r = pf.last(padm, "place_result");
+        assertEquals(Boolean.TRUE, r.get("ok"), String.valueOf(r));
+        Screen s = store.get((String) r.get("id"));
+        assertEquals(URL, s.url());
+        assertEquals(URL, s.home());
+    }
+
     private UUID publicAdmin() {
         return player("world", "off", ScreenEndpoint.PERM_PUBLIC_ADMIN);
     }

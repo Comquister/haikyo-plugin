@@ -557,6 +557,10 @@ public final class ScreenEndpoint {
             if (why == null && url.isEmpty()) {
                 url = home;
             }
+            if (why == null && home.isEmpty()) {
+                // No home page given: the address it is placed with is the one it goes back to.
+                home = url;
+            }
         }
         if (why == null && !url.isEmpty()) {
             why = pub ? publicUrlDenied(playerId, domains, url) : urlDenied(playerId, p, url);
