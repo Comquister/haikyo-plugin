@@ -31,6 +31,8 @@ Every query is written to `audit.log` with who asked, including queries made by 
 | `haikyo.map.drawings.moderate` | `op` | Edit or erase anyone's shared drawings. |
 | `haikyo.screen.admin` | `op` | World screens: place anywhere and edit/remove/control any screen (`mods.screen`). |
 | `haikyo.screen.place` | `op` | World screens: place where `mods.screen.place` allows (`vip_claim` inside own claim, `vip_world` anywhere). |
+| `haikyo.screen.public.admin` | `op` | Public screens: create, configure (`home`, `domains`, zoom, address) and remove them, and take control of any of them at any time. |
+| `haikyo.screen.public.use` | `true` | Public screens: take control of one within `mods.screen.public.reach` blocks. Granted to everyone when `mods.screen.public.use_default` is `true` (the default); with `false`, only players who have this node. |
 | `haikyo.tier.*` | `false` | Conventional prefix for `mods.tiers[].permission`; every tier permission is declared `default: false`. |
 
 On Fabric, these nodes are resolved through LuckPerms when installed; otherwise op level 2 grants the `op`

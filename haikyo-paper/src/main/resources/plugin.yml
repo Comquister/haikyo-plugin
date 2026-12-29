@@ -104,6 +104,12 @@ permissions:
   haikyo.screen.place:
     description: Place world screens where mods.screen allows it (vip_claim inside own claim, vip_world anywhere in the world).
     default: op
+  haikyo.screen.public.admin:
+    description: Create, configure and remove public screens (mods.screen.public) and take control of any of them.
+    default: op
+  haikyo.screen.public.use:
+    description: Take control of a public screen within reach (granted to everyone when mods.screen.public.use_default is true).
+    default: true
   haikyo.tier.*:
     description: Permission tiers for mods.tiers (e.g. haikyo.tier.vip). Never granted by default.
     default: false

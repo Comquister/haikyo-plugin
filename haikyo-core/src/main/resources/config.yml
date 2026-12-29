@@ -199,6 +199,26 @@ mods:
     range: 48
     # Accepted site domains (suffix match); empty = any public http/https address.
     domains: []
+    # Pages a client keeps open at once (1..4); each one costs a browser and a video capture.
+    max_active: 2
+    # Most screens in one world (public ones included).
+    max_per_world: 64
+    # Public screens: placed by haikyo.screen.public.admin, any nearby player may take control.
+    public:
+      # Most public screens in one world.
+      max_per_world: 16
+      # Blocks within which a player may take control (released beyond reach + 8).
+      reach: 16
+      # Seconds without activity before the control is released.
+      idle_seconds: 120
+      # Longest a player may keep the control, in seconds.
+      max_control_seconds: 600
+      # Seconds without a controller before the screen goes back to its home page.
+      home_after_seconds: 300
+      # true: every player may take control; false: only players with haikyo.screen.public.use.
+      use_default: true
+      # Extra domains every public screen obeys (suffix match); empty = no extra limit.
+      domains: []
 
 # Queries to the client: /haikyo info, dlls, hwid, screenshot and the plugin API.
 admin:

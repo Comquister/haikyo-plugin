@@ -793,4 +793,529 @@ class ScreenEndpointTest {
         assertFalse(m.containsKey("x") || m.containsKey("y"), "out of 0..1 is left out");
         assertEquals(10.0, ((Number) m.get("dy")).doubleValue(), 1e-9);
     }
+
+    // ------------------------------------------------------------------ public screens (phase 2)
+
+    private static final String HOME = "https://example.com/home";
+    private static final List<String> NO_DOMAINS = Collections.<String>emptyList();
+
+    private Map<String, Object> placePublic(UUID p, long rid, long x, String home, List<String> domains) {
+        ep.handle(p, json("op", "place", "rid", Long.valueOf(rid), "block", blk(x, 70, 10), "face", "north",
+                "w", Long.valueOf(4), "h", Long.valueOf(3), "public", Boolean.TRUE, "home", home, "domains", domains));
+        return pf.last(p, "place_result");
+    }
+
+    private UUID publicAdmin() {
+        return player("world", "off", ScreenEndpoint.PERM_PUBLIC_ADMIN);
+    }
+
+    private String publicScreen(UUID admin, List<String> domains) {
+        Map<String, Object> r = placePublic(admin, 1, 20, HOME, domains);
+        assertEquals(Boolean.TRUE, r.get("ok"), String.valueOf(r));
+        return (String) r.get("id");
+    }
+
+    private Map<String, Object> claim(UUID p, String id) {
+        ep.handle(p, json("op", "claim", "rid", Long.valueOf(77), "id", id));
+        return pf.last(p, "claim_result");
+    }
+
+    private Map<String, Object> release(UUID p, String id) {
+        ep.handle(p, json("op", "release", "rid", Long.valueOf(78), "id", id));
+        return pf.last(p, "release_result");
+    }
+
+    private void edit(UUID p, String id, Object... kv) {
+        Map<String, Object> m = map("op", "edit", "rid", Long.valueOf(79), "id", id);
+        m.putAll(map(kv));
+        ep.handle(p, JsonCodec.stringify(m).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private ScreenEndpoint endpointWith(String screenJson) {
+        ModsV2Config.ScreenCfg cfg = ModsV2Config.parseScreen(JsonCodec.parseObject("{\"screen\":" + screenJson + "}"));
+        return new ScreenEndpoint(pf, store, () -> cfg, clock::get);
+    }
+
+    @Test
+    void onlyPublicAdminsPlacePublicScreensAndTheyDoNotCountAgainstTheLimit() {
+        UUID plain = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID screenAdmin = player("world", "off", ScreenEndpoint.PERM_ADMIN);
+        UUID padm = player("world", "vip_world", ScreenEndpoint.PERM_PLACE, ScreenEndpoint.PERM_PUBLIC_ADMIN);
+        UUID viewer = player("world", "off");
+        ep.handle(viewer, json("op", "hello"));
+
+        assertEquals("screen.no_permission", placePublic(plain, 1, 20, HOME, NO_DOMAINS).get("reason"));
+        assertEquals(0, store.size());
+        assertEquals(Boolean.TRUE, placePublic(screenAdmin, 2, 5, HOME, NO_DOMAINS).get("ok"), "haikyo.screen.admin may too");
+
+        Map<String, Object> r = placePublic(padm, 3, 20, HOME, Arrays.asList("Example.com", "youtube.com"));
+        assertEquals(Boolean.TRUE, r.get("ok"));
+        Screen s = store.get((String) r.get("id"));
+        assertTrue(s.isPublic());
+        assertEquals(HOME, s.home());
+        assertEquals(HOME, s.url(), "an empty url starts at home");
+        assertEquals(Arrays.asList("example.com", "youtube.com"), s.domains());
+        assertEquals(100, s.scale());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> add = (Map<String, Object>) pf.last(viewer, "screen_add").get("screen");
+        assertEquals(Boolean.TRUE, add.get("public"));
+        assertEquals(HOME, add.get("home"));
+        assertEquals(Arrays.asList("example.com", "youtube.com"), add.get("domains"));
+        assertFalse(add.containsKey("controller"));
+
+        // max_per_player is 2 and public screens do not count
+        assertEquals(Boolean.TRUE, placePublic(padm, 4, 30, HOME, NO_DOMAINS).get("ok"));
+        assertEquals(Boolean.TRUE, placePublic(padm, 5, 40, HOME, NO_DOMAINS).get("ok"));
+        assertEquals(Boolean.TRUE, place(padm, 6, 50, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals(Boolean.TRUE, place(padm, 7, 60, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals("screen.limit", place(padm, 8, 0, 70, 10, "north", 4, 3, URL).get("reason"));
+        assertEquals(Boolean.TRUE, placePublic(padm, 9, 0, HOME, NO_DOMAINS).get("ok"), "still room for public ones");
+
+        // bad input
+        assertEquals("screen.bad_url", placePublic(padm, 10, 12, "http://127.0.0.1/", NO_DOMAINS).get("reason"));
+        assertEquals("screen.bad_domain", placePublic(padm, 11, 12, "https://other.org/", Arrays.asList("example.com")).get("reason"));
+        assertEquals("screen.bad_domains", placePublic(padm, 12, 12, HOME, Arrays.asList("exa mple.com")).get("reason"));
+    }
+
+    @Test
+    void canPlaceTellsWhoMayCreatePublicScreens() {
+        UUID plain = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        UUID padm = publicAdmin();
+        UUID screenAdmin = player("world", "off", ScreenEndpoint.PERM_ADMIN);
+        ep.handle(plain, json("op", "can_place", "rid", Long.valueOf(1), "block", blk(5, 70, 10), "face", "north"));
+        assertEquals(Boolean.TRUE, pf.last(plain, "can_place_result").get("ok"));
+        assertEquals(Boolean.FALSE, pf.last(plain, "can_place_result").get("public_ok"));
+        ep.handle(padm, json("op", "can_place", "rid", Long.valueOf(2), "block", blk(5, 70, 10), "face", "north"));
+        assertEquals(Boolean.TRUE, pf.last(padm, "can_place_result").get("public_ok"));
+        assertEquals(Boolean.TRUE, pf.last(padm, "can_place_result").get("ok"), "the public menu opens even where private is off");
+        ep.handle(screenAdmin, json("op", "can_place", "rid", Long.valueOf(3), "block", blk(5, 70, 10), "face", "north"));
+        assertEquals(Boolean.TRUE, pf.last(screenAdmin, "can_place_result").get("public_ok"));
+    }
+
+    @Test
+    void worldLimitsApplyToEveryoneAndPublicHasItsOwn() {
+        ep = endpointWith("{\"enabled\":true,\"max_per_world\":4,\"public\":{\"max_per_world\":2}}");
+        UUID padm = publicAdmin();
+        UUID admin = player("world", "off", ScreenEndpoint.PERM_ADMIN);
+        UUID nether = player("nether", "off", ScreenEndpoint.PERM_PUBLIC_ADMIN);
+        assertEquals(Boolean.TRUE, placePublic(padm, 1, 5, HOME, NO_DOMAINS).get("ok"));
+        assertEquals(Boolean.TRUE, placePublic(padm, 2, 12, HOME, NO_DOMAINS).get("ok"));
+        assertEquals("screen.limit_world", placePublic(padm, 3, 19, HOME, NO_DOMAINS).get("reason"), "2 public per world");
+        assertEquals(Boolean.TRUE, placePublic(nether, 4, 5, HOME, NO_DOMAINS).get("ok"), "another world has its own count");
+        assertEquals(Boolean.TRUE, place(admin, 5, 30, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals(Boolean.TRUE, place(admin, 6, 40, 70, 10, "north", 4, 3, URL).get("ok"));
+        assertEquals("screen.limit_world", place(admin, 7, 50, 70, 10, "north", 4, 3, URL).get("reason"), "4 per world, admins too");
+        ep.handle(admin, json("op", "can_place", "rid", Long.valueOf(8), "block", blk(5, 70, 10), "face", "north"));
+        assertEquals("screen.limit_world", pf.last(admin, "can_place_result").get("reason"));
+    }
+
+    @Test
+    void claimAndReleaseWithConflictPermissionAndReach() {
+        UUID padm = publicAdmin();
+        UUID a = player("world", "off");
+        UUID b = player("world", "off");
+        UUID far = player("world", "off");
+        UUID elsewhere = player("nether", "off");
+        pf.positions.put(far, new double[]{100, 70, 5});
+        for (UUID u : new UUID[]{padm, a, b, far, elsewhere}) {
+            ep.handle(u, json("op", "hello"));
+        }
+        String id = publicScreen(padm, NO_DOMAINS);
+        String priv = (String) place(player("world", "off", ScreenEndpoint.PERM_ADMIN), 2, 40, 70, 10, "north", 4, 3, URL).get("id");
+
+        assertEquals(Boolean.TRUE, claim(a, id).get("ok"));
+        assertEquals(77L, ((Number) pf.last(a, "claim_result").get("rid")).longValue());
+        assertEquals(a, store.get(id).controller());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> upd = (Map<String, Object>) pf.last(b, "screen_update").get("screen");
+        assertEquals(a.toString(), upd.get("controller"));
+        assertEquals(pf.nameOf(a), upd.get("controller_name"));
+        assertEquals(Boolean.TRUE, upd.get("public"));
+
+        Map<String, Object> busy = claim(b, id);
+        assertEquals(Boolean.FALSE, busy.get("ok"));
+        assertEquals("screen.in_use", busy.get("reason"));
+        assertEquals(a, store.get(id).controller());
+        assertEquals(Boolean.TRUE, claim(a, id).get("ok"), "claiming again is harmless");
+
+        assertEquals("screen.not_public", claim(a, priv).get("reason"));
+        assertEquals("screen.not_found", claim(elsewhere, id).get("reason"), "other world");
+        ep.handle(a, json("op", "claim", "rid", Long.valueOf(1), "id", "s_nope"));
+        assertEquals("screen.not_found", pf.last(a, "claim_result").get("reason"));
+
+        assertEquals("screen.not_controller", release(b, id).get("reason"));
+        assertEquals(a, store.get(id).controller());
+        assertEquals("screen.too_far", claim(far, id).get("reason"));
+        assertEquals("screen.not_public", release(a, priv).get("reason"));
+
+        // an admin takes over
+        assertEquals(Boolean.TRUE, claim(padm, id).get("ok"));
+        assertEquals(padm, store.get(id).controller());
+        assertEquals(Boolean.TRUE, release(padm, id).get("ok"));
+        assertNull(store.get(id).controller());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> freed = (Map<String, Object>) pf.last(b, "screen_update").get("screen");
+        assertFalse(freed.containsKey("controller") || freed.containsKey("controller_name"));
+        assertEquals("screen.not_controlling", release(a, id).get("reason"));
+
+        // the controller releases; an admin may release someone else's control
+        assertEquals(Boolean.TRUE, claim(b, id).get("ok"));
+        assertEquals(Boolean.TRUE, release(b, id).get("ok"));
+        assertEquals(Boolean.TRUE, claim(a, id).get("ok"));
+        assertEquals(Boolean.TRUE, release(padm, id).get("ok"));
+        assertNull(store.get(id).controller());
+    }
+
+    @Test
+    void claimNeedsThePermissionWhenUseDefaultIsOff() {
+        ep = endpointWith("{\"enabled\":true,\"public\":{\"use_default\":false,\"reach\":5}}");
+        UUID padm = publicAdmin();
+        UUID without = player("world", "off");
+        UUID with = player("world", "off", ScreenEndpoint.PERM_PUBLIC_USE);
+        String id = publicScreen(padm, NO_DOMAINS);
+        assertEquals("screen.public_use_denied", claim(without, id).get("reason"));
+        assertEquals("screen.too_far", claim(with, id).get("reason"), "reach is 5 here");
+        pf.positions.put(with, new double[]{19, 70, 5});
+        assertEquals(Boolean.TRUE, claim(with, id).get("ok"));
+        assertEquals("screen.too_far", claim(padm, id).get("reason"), "admins obey the reach too");
+    }
+
+    @Test
+    void controllerChangesUrlAndZoomOthersCannotAndAdminDoesAll() {
+        UUID padm = publicAdmin();
+        UUID a = player("world", "off");
+        UUID b = player("world", "off");
+        ep.handle(b, json("op", "hello"));
+        String id = publicScreen(padm, Arrays.asList("example.com", "youtube.com"));
+
+        edit(a, id, "url", "https://example.com/x");
+        assertEquals("screen.not_controller", pf.last(a, "edit_result").get("reason"), "not claimed yet");
+        ep.handle(a, json("op", "can_edit", "rid", Long.valueOf(1), "id", id));
+        assertEquals(Boolean.FALSE, pf.last(a, "can_edit_result").get("ok"));
+        claim(a, id);
+        ep.handle(a, json("op", "can_edit", "rid", Long.valueOf(2), "id", id));
+        assertEquals(Boolean.TRUE, pf.last(a, "can_edit_result").get("ok"));
+
+        clock.addAndGet(30_000);
+        edit(a, id, "url", "https://www.youtube.com/watch?v=1", "scale", Long.valueOf(150));
+        assertEquals(Boolean.TRUE, pf.last(a, "edit_result").get("ok"), String.valueOf(pf.last(a, "edit_result")));
+        assertEquals("https://www.youtube.com/watch?v=1", store.get(id).url());
+        assertEquals(150, store.get(id).scale());
+        assertEquals(clock.get(), store.get(id).lastActive(), "an edit counts as activity");
+        assertEquals(clock.get(), store.get(id).t(), "a new address restarts the video");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> upd = (Map<String, Object>) pf.last(b, "screen_update").get("screen");
+        assertEquals("https://www.youtube.com/watch?v=1", upd.get("url"));
+
+        edit(a, id, "url", "https://other.org/");
+        assertEquals("screen.bad_domain", pf.last(a, "edit_result").get("reason"), "the screen's own list");
+        edit(a, id, "url", "http://10.0.0.1/");
+        assertEquals("screen.bad_url", pf.last(a, "edit_result").get("reason"));
+        edit(a, id, "scale", Long.valueOf(301));
+        assertEquals("screen.bad_scale", pf.last(a, "edit_result").get("reason"));
+        for (Object[] f : new Object[][]{{"w", Long.valueOf(2)}, {"h", Long.valueOf(2)}, {"dx", Long.valueOf(1)},
+                {"state", "paused"}, {"seek_ms", Long.valueOf(5)}, {"domains", Arrays.asList("other.org")}, {"home", "https://example.com/"}}) {
+            edit(a, id, "url", "https://example.com/ok", f[0], f[1]);
+            assertEquals(Boolean.FALSE, pf.last(a, "edit_result").get("ok"), String.valueOf(f[0]));
+        }
+        assertEquals("https://www.youtube.com/watch?v=1", store.get(id).url(), "a refused edit changes nothing");
+        edit(b, id, "url", "https://example.com/b");
+        assertEquals("screen.not_controller", pf.last(b, "edit_result").get("reason"));
+
+        // the admin changes everything, including domains and home
+        edit(padm, id, "domains", Arrays.asList("example.org"), "home", "https://example.org/start", "w", Long.valueOf(6),
+                "url", "https://example.org/now");
+        assertEquals(Boolean.TRUE, pf.last(padm, "edit_result").get("ok"), String.valueOf(pf.last(padm, "edit_result")));
+        Screen s = store.get(id);
+        assertEquals(Arrays.asList("example.org"), s.domains());
+        assertEquals("https://example.org/start", s.home());
+        assertEquals(6, s.w());
+        assertEquals("https://example.org/now", s.url());
+        assertEquals(a, s.controller(), "an admin's edit does not take the control");
+        edit(padm, id, "home", "https://example.com/not-in-list");
+        assertEquals("screen.bad_domain", pf.last(padm, "edit_result").get("reason"));
+        edit(padm, id, "domains", "oops");
+        assertEquals("screen.bad_domains", pf.last(padm, "edit_result").get("reason"));
+
+        // only a public admin removes it
+        ep.handle(a, json("op", "remove", "rid", Long.valueOf(3), "id", id));
+        assertEquals(Boolean.FALSE, pf.last(a, "remove_result").get("ok"));
+        ep.handle(padm, json("op", "remove", "rid", Long.valueOf(4), "id", id));
+        assertEquals(Boolean.TRUE, pf.last(padm, "remove_result").get("ok"));
+    }
+
+    @Test
+    void publicUrlObeysTheScreenListAndTheGlobalList() {
+        ep = endpointWith("{\"enabled\":true,\"public\":{\"domains\":[\"example.com\",\"youtube.com\"]}}");
+        UUID padm = publicAdmin();
+        UUID a = player("world", "off");
+        String open = publicScreen(padm, NO_DOMAINS);
+        claim(a, open);
+        edit(a, open, "url", "https://m.youtube.com/x");
+        assertEquals(Boolean.TRUE, pf.last(a, "edit_result").get("ok"), "global list only");
+        edit(a, open, "url", "https://other.org/");
+        assertEquals("screen.bad_domain", pf.last(a, "edit_result").get("reason"), "not in the global list");
+        edit(a, open, "url", "https://192.168.1.5/");
+        assertEquals("screen.bad_url", pf.last(a, "edit_result").get("reason"));
+        edit(a, open, "url", "");
+        assertEquals(Boolean.TRUE, pf.last(a, "edit_result").get("ok"), "empty clears the page");
+
+        Map<String, Object> narrow = placePublic(padm, 5, 5, HOME, Arrays.asList("example.com"));
+        String id = (String) narrow.get("id");
+        claim(a, id);
+        edit(a, id, "url", "https://youtube.com/x");
+        assertEquals("screen.bad_domain", pf.last(a, "edit_result").get("reason"), "in the global list but not in the screen's");
+        edit(a, id, "url", "https://sub.example.com/x");
+        assertEquals(Boolean.TRUE, pf.last(a, "edit_result").get("ok"));
+        // home is checked against the lists too
+        assertEquals("screen.bad_domain", placePublic(padm, 6, 12, "https://other.org/", NO_DOMAINS).get("reason"));
+    }
+
+    @Test
+    void controllerInputIsRelayedAndTextAndKeysNeverAre() {
+        UUID padm = publicAdmin();
+        UUID a = player("world", "off");
+        UUID b = player("world", "off");
+        UUID far = player("world", "off");
+        pf.positions.put(far, new double[]{500, 70, 5});
+        for (UUID u : new UUID[]{padm, a, b, far}) {
+            ep.handle(u, json("op", "hello"));
+        }
+        String id = publicScreen(padm, Arrays.asList("example.com"));
+
+        ep.handle(a, json("op", "input", "id", id, "ev", "click", "x", Double.valueOf(0.5), "y", Double.valueOf(0.5)));
+        assertTrue(pf.to(b, "input").isEmpty(), "not the controller yet");
+        claim(a, id);
+        clock.addAndGet(10_000);
+        ep.handle(a, json("op", "input", "id", id, "ev", "click", "x", Double.valueOf(0.5), "y", Double.valueOf(0.25)));
+        ep.handle(a, json("op", "input", "id", id, "ev", "scroll", "dy", Long.valueOf(120), "x", Double.valueOf(0.1), "y", Double.valueOf(0.2)));
+        ep.handle(a, json("op", "input", "id", id, "ev", "nav", "url", "https://example.com/p2"));
+        ep.handle(a, json("op", "input", "id", id, "ev", "nav", "url", "https://other.org/"));
+        assertEquals(3, pf.to(b, "input").size());
+        assertEquals("nav", pf.last(b, "input").get("ev"));
+        assertTrue(pf.to(far, "input").isEmpty(), "out of range");
+        assertTrue(pf.to(a, "input").isEmpty());
+        assertEquals(clock.get(), store.get(id).lastActive(), "input from the controller is activity");
+
+        int before = pf.to(b, "input").size();
+        clock.addAndGet(1000);
+        ep.handle(a, json("op", "input", "id", id, "ev", "text", "text", "senha123"));
+        ep.handle(a, json("op", "input", "id", id, "ev", "key", "key", "Enter"));
+        ep.handle(padm, json("op", "input", "id", id, "ev", "text", "text", "x"));
+        ep.handle(padm, json("op", "input", "id", id, "ev", "key", "key", "Tab"));
+        assertEquals(before, pf.to(b, "input").size(), "no text or key on a public screen, for anyone");
+        assertNotEquals(clock.get(), store.get(id).lastActive(), "a dropped event is not activity");
+
+        ep.handle(b, json("op", "input", "id", id, "ev", "click", "x", Double.valueOf(0.5), "y", Double.valueOf(0.5)));
+        ep.handle(b, json("op", "input", "id", id, "ev", "scroll", "dy", Long.valueOf(5)));
+        assertEquals(before, pf.to(b, "input").size(), "a non-controller's events are dropped");
+        assertTrue(pf.to(a, "input").isEmpty());
+        ep.handle(padm, json("op", "input", "id", id, "ev", "scroll", "dy", Long.valueOf(7)));
+        assertEquals(before + 1, pf.to(b, "input").size(), "an admin may send events");
+        assertNotEquals(clock.get(), store.get(id).lastActive(), "only the controller's events count");
+    }
+
+    @Test
+    void controlIsReleasedWhenIdleTooLongOrTooFarOrGone() {
+        UUID padm = publicAdmin();
+        UUID viewer = player("world", "off");
+        ep.handle(viewer, json("op", "hello"));
+        String id = publicScreen(padm, NO_DOMAINS);
+
+        // idle: 120 s
+        UUID a = player("world", "off");
+        claim(a, id);
+        clock.addAndGet(119_000);
+        ep.tick();
+        assertEquals(a, store.get(id).controller());
+        clock.addAndGet(1_000);
+        ep.tick();
+        assertNull(store.get(id).controller(), "120 s without activity");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> upd = (Map<String, Object>) pf.last(viewer, "screen_update").get("screen");
+        assertFalse(upd.containsKey("controller"));
+        assertEquals(clock.get(), store.get(id).lastActive(), "the home timer starts at the release");
+
+        // too far: more than reach + 8 = 24 blocks (screen centre is about 10 blocks from the default position)
+        claim(a, id);
+        pf.positions.put(a, new double[]{19, 70, 5 + 20});
+        ep.tick();
+        assertEquals(a, store.get(id).controller(), "still within reach + 8");
+        pf.positions.put(a, new double[]{19, 70, 5 + 40});
+        ep.tick();
+        assertNull(store.get(id).controller());
+
+        // left the world, went offline
+        pf.positions.put(a, new double[]{10, 70, 5});
+        claim(a, id);
+        pf.worlds.put(a, "nether");
+        ep.tick();
+        assertNull(store.get(id).controller(), "changed world");
+        pf.worlds.put(a, "world");
+        claim(a, id);
+        pf.worlds.remove(a);
+        ep.tick();
+        assertNull(store.get(id).controller(), "offline");
+
+        // quitting releases at once, without waiting for a tick
+        UUID c = player("world", "off");
+        claim(c, id);
+        ep.onQuit(c);
+        assertNull(store.get(id).controller());
+        assertEquals(id, ((Map<?, ?>) pf.last(viewer, "screen_update").get("screen")).get("id"));
+    }
+
+    @Test
+    void controlEndsAfterTheMaximumTimeEvenWhenActive() {
+        UUID padm = publicAdmin();
+        UUID a = player("world", "off");
+        String id = publicScreen(padm, NO_DOMAINS);
+        claim(a, id);
+        for (int i = 1; i <= 9; i++) {
+            clock.addAndGet(60_000);
+            ep.handle(a, json("op", "input", "id", id, "ev", "click", "x", Double.valueOf(0.5), "y", Double.valueOf(0.5)));
+            ep.tick();
+            assertEquals(a, store.get(id).controller(), "minute " + i);
+        }
+        clock.addAndGet(60_000);
+        ep.handle(a, json("op", "input", "id", id, "ev", "click", "x", Double.valueOf(0.5), "y", Double.valueOf(0.5)));
+        ep.tick();
+        assertNull(store.get(id).controller(), "600 s with the control");
+
+        ep = endpointWith("{\"enabled\":true,\"public\":{\"idle_seconds\":30,\"max_control_seconds\":50}}");
+        claim(a, id);
+        clock.addAndGet(29_000);
+        ep.tick();
+        assertEquals(a, store.get(id).controller());
+        clock.addAndGet(1_000);
+        ep.tick();
+        assertNull(store.get(id).controller(), "configurable idle time");
+    }
+
+    @Test
+    void freePublicScreenGoesBackHome() {
+        UUID padm = publicAdmin();
+        UUID a = player("world", "off");
+        UUID viewer = player("world", "off");
+        ep.handle(viewer, json("op", "hello"));
+        String id = publicScreen(padm, NO_DOMAINS);
+        claim(a, id);
+        edit(a, id, "url", "https://example.com/elsewhere", "state", "paused");
+        assertEquals(Boolean.FALSE, pf.last(a, "edit_result").get("ok"), "state is for admins");
+        edit(a, id, "url", "https://example.com/elsewhere");
+        assertEquals("https://example.com/elsewhere", store.get(id).url());
+
+        clock.addAndGet(250_000);
+        ep.tick();
+        assertNull(store.get(id).controller(), "idle release at 120 s");
+        long released = store.get(id).lastActive();
+        assertEquals("https://example.com/elsewhere", store.get(id).url(), "not home yet");
+        clock.addAndGet(299_000);
+        ep.tick();
+        assertEquals("https://example.com/elsewhere", store.get(id).url(), "299 s after the release");
+        clock.addAndGet(1_000);
+        ep.tick();
+        assertEquals(HOME, store.get(id).url());
+        assertEquals("playing", store.get(id).state());
+        assertEquals(0L, store.get(id).posMs());
+        assertEquals(clock.get(), store.get(id).t(), "restarts like an edit of the address");
+        assertTrue(clock.get() - released >= 300_000);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> upd = (Map<String, Object>) pf.last(viewer, "screen_update").get("screen");
+        assertEquals(HOME, upd.get("url"));
+
+        int updates = pf.to(viewer, "screen_update").size();
+        clock.addAndGet(600_000);
+        ep.tick();
+        assertEquals(updates, pf.to(viewer, "screen_update").size(), "already home: nothing to send");
+
+        // a controller keeps it from going home
+        claim(a, id);
+        edit(a, id, "url", "https://example.com/again");
+        for (int i = 0; i < 5; i++) {
+            clock.addAndGet(100_000);
+            ep.handle(a, json("op", "input", "id", id, "ev", "scroll", "dy", Long.valueOf(1)));
+            ep.tick();
+        }
+        assertEquals("https://example.com/again", store.get(id).url());
+        assertEquals(a, store.get(id).controller());
+
+        // a public screen without home stays as it is; private ones are never touched
+        UUID owner = player("world", "vip_world", ScreenEndpoint.PERM_PLACE);
+        String priv = (String) place(owner, 30, 40, 70, 10, "north", 4, 3, URL).get("id");
+        clock.addAndGet(10_000_000);
+        ep.tick();
+        assertEquals(URL, store.get(priv).url());
+    }
+
+    @Test
+    void publicFieldsArePersistedAndControlIsNot() throws Exception {
+        UUID padm = publicAdmin();
+        UUID a = player("world", "off");
+        Map<String, Object> r = placePublic(padm, 1, 20, HOME, Arrays.asList("example.com"));
+        String id = (String) r.get("id");
+        place(player("world", "off", ScreenEndpoint.PERM_ADMIN), 2, 40, 70, 10, "north", 4, 3, URL);
+        claim(a, id);
+        edit(a, id, "scale", Long.valueOf(130));
+
+        ScreenStore again = new ScreenStore(dir);
+        again.load();
+        Screen s = again.get(id);
+        assertTrue(s.isPublic());
+        assertEquals(HOME, s.home());
+        assertEquals(Arrays.asList("example.com"), s.domains());
+        assertEquals(130, s.scale());
+        assertNull(s.controller(), "who controls is memory only");
+        assertFalse(s.toJson().containsKey("controller"));
+        assertEquals(1, again.countInWorld("world", true));
+        assertEquals(2, again.countInWorld("world", false));
+        for (Screen o : again.all()) {
+            if (!o.id().equals(id)) {
+                assertFalse(o.isPublic());
+                assertFalse(o.toJson().containsKey("public"), "private screens keep the old shape");
+                assertTrue(o.domains().isEmpty());
+            }
+        }
+        assertFalse(new String(java.nio.file.Files.readAllBytes(dir.resolve("screens.json")), StandardCharsets.UTF_8).contains("controller"));
+    }
+
+    @Test
+    void screenRuleCarriesMaxActive() {
+        ModsV2Config.ScreenCfg dflt = ModsV2Config.defaultScreen();
+        assertEquals(2, dflt.maxActive());
+        assertEquals(64, dflt.maxPerWorld());
+        assertEquals(16, dflt.publicMaxPerWorld());
+        assertEquals(16, dflt.publicReach());
+        assertEquals(120, dflt.publicIdleSeconds());
+        assertEquals(600, dflt.publicMaxControlSeconds());
+        assertEquals(300, dflt.publicHomeAfterSeconds());
+        assertTrue(dflt.publicUseDefault());
+        assertTrue(dflt.publicDomains().isEmpty());
+
+        for (Object[] c : new Object[][]{{"", 2L}, {",\"max_active\":3", 3L}, {",\"max_active\":9", 4L}, {",\"max_active\":0", 1L}}) {
+            Map<String, Object> mods = JsonCodec.parseObject("{\"screen\":{\"enabled\":true,\"place\":\"admin\"" + c[0] + "}}");
+            ModsV2Config.ScreenCfg cfg = ModsV2Config.parseScreen(mods);
+            ModRulesConfig rc = ModRulesConfig.fromModsSection(Collections.<String, ModRule>emptyMap(), mods);
+            Map<String, Object> p = EffectiveRuleResolver.resolve(rc, ctx("world")).get("screen").params();
+            assertEquals(c[1], ((Number) p.get("max_active")).longValue(), String.valueOf(c[0]));
+            assertEquals(c[1], (long) cfg.maxActive());
+        }
+        Map<String, Object> mods = JsonCodec.parseObject("{\"screen\":{\"enabled\":true,\"public\":{\"reach\":20,\"idle_seconds\":60,"
+                + "\"max_control_seconds\":300,\"home_after_seconds\":90,\"use_default\":false,\"max_per_world\":3,\"domains\":[\"a.com\"]},"
+                + "\"max_per_world\":10}}");
+        ModsV2Config.ScreenCfg cfg = ModsV2Config.parseScreen(mods);
+        assertEquals(20, cfg.publicReach());
+        assertEquals(60, cfg.publicIdleSeconds());
+        assertEquals(300, cfg.publicMaxControlSeconds());
+        assertEquals(90, cfg.publicHomeAfterSeconds());
+        assertFalse(cfg.publicUseDefault());
+        assertEquals(3, cfg.publicMaxPerWorld());
+        assertEquals(10, cfg.maxPerWorld());
+        assertEquals(Arrays.asList("a.com"), cfg.publicDomains());
+        // an explicit rule override wins but is kept in 1..4
+        Map<String, ModRule> base = new LinkedHashMap<String, ModRule>();
+        base.put("screen", ModRule.limit(map("max_active", Long.valueOf(7)), null));
+        ModRulesConfig rc = ModRulesConfig.fromModsSection(base, mods);
+        assertEquals(4L, ((Number) EffectiveRuleResolver.resolve(rc, ctx("world")).get("screen").params().get("max_active")).longValue());
+    }
 }

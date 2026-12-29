@@ -180,12 +180,42 @@ verified bit-exact against the Rust client test vector.
 | `range` | `48` | Blocks within which the client opens a screen's page (also the reach of relayed input). |
 | `domains` | `[]` | Accepted domains (suffix match); empty = any public `http`/`https` address. Localhost, `*.local`, private/loopback/link-local IP literals and URLs with credentials are always refused. |
 
-The per-player `screen` rule the client receives (`place`, `max_per_player`, `max_w`, `max_h`, `range`, `domains`, `admin`)
+The per-player `screen` rule the client receives (`place`, `max_per_player`, `max_w`, `max_h`, `range`, `domains`, `max_active`, `admin`)
 is built from this section: `place` is resolved for the player's world and permissions (`haikyo.screen.admin` always
 gets `admin`; `vip_*` without `haikyo.screen.place` becomes `off`). An explicit `mods.rules.screen` / `mods.worlds` /
 `mods.tiers` entry still overrides these params, and `action: block` hides the feature. Screens are stored in
 `screens.json` (rewritten on every change). Without a claim plugin hooked into `PaperModPlatform#setClaimProvider`,
 `vip_claim` answers "no claim integration on this server". Protocol: `docs/servidor-telao.md` in the client repository.
+
+Zoom and typing. Every screen has a `scale` (25 to 300, default 100, in percent): `place` and `edit` accept it, anything else
+is refused with `bad_scale`, and editing it does not restart the video. A `screens.json` without the field reads as 100 and
+an out-of-range value is clamped. On private screens the owner (or an admin) may send `input` of kind `text` (up to 64
+characters, no control characters) and `key` (only `Backspace Enter Tab Delete Escape ArrowLeft ArrowRight ArrowUp
+ArrowDown Home End PageUp PageDown`); both are limited to 8 per second per player (burst 16) on top of the 20 events per
+second of all input. `scroll` may carry `x` and `y` (0..1).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_active` | `2` | Pages a client keeps open at once (`1..4`). Sent in the per-player `screen` rule as `max_active`. |
+| `max_per_world` | `64` | Most screens in one world, public ones included, for everyone (admins too). |
+| `public.max_per_world` | `16` | Most public screens in one world. |
+| `public.reach` | `16` | Blocks within which a player may take control of a public screen. Control is released beyond `reach + 8`. |
+| `public.idle_seconds` | `120` | Seconds without a click, scroll, address change or edit from the controller before the control is released. |
+| `public.max_control_seconds` | `600` | Longest a player keeps the control. |
+| `public.home_after_seconds` | `300` | A public screen without a controller for this long goes back to its `home` page (restarting the video, like an address edit). |
+| `public.use_default` | `true` | `true`: every player may take control. `false`: only players with `haikyo.screen.public.use`. |
+| `public.domains` | `[]` | Domains every public screen obeys on top of its own list (suffix match); empty = no extra limit. |
+
+Public screens. A player with `haikyo.screen.public.admin` (or `haikyo.screen.admin`) sends `place` with `public: true` and,
+optionally, `home` (start page) and `domains` (this screen's own list); `can_place_result` carries `public_ok` for them. They
+are fixed in place, do not count against `max_per_player`, and are stored with `public`, `home` and `domains` in
+`screens.json` (the controller lives in memory only). A nearby player sends `claim` and gets `claim_result` (`in_use` when
+someone else controls it; a public admin may take it over) and later `release`. The controller may `edit` only `url` and
+`scale` (the address is checked against the screen's `domains`, `public.domains` and the usual URL rules; an empty list
+means any public site) and send `click`, `scroll` and `nav` input. `text` and `key` input is always dropped on public
+screens, from everyone: nothing typed is relayed. `tick()` (once a second) releases the control when the controller left,
+went offline or changed world, is beyond `reach + 8` blocks, has been idle for `idle_seconds` or has held it for
+`max_control_seconds`. Every change reaches the clients as `screen_update` with `controller` and `controller_name`.
 
 ## Queries and admin tools (`admin.*`)
 
