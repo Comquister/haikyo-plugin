@@ -30,6 +30,10 @@ query_timeout_secs = 30
 # Tempo até apagar cada print da pasta screens.
 screenshot_ttl_secs = 3600
 
+# O cliente deixa estes módulos desligados em todo servidor que não os libera. true libera.
+permit_mouse_tweaks = false
+permit_map = false
+
 # Módulos que o servidor desliga ("block") ou limita ("limit"). O id é o do cartão no menu do Haikyo.
 # [rules.zoom]
 # action = "limit"

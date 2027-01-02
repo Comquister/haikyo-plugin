@@ -6,6 +6,10 @@
 # Default plugin language: en_us | pt_br | es_es
 language: en_us
 
+# Download the newest release from GitHub (checked at startup and every 6 hours). It takes effect on the
+# next server restart; the file is only kept when it matches the release's SHA256SUMS.txt.
+auto-update: true
+
 # Server role: auto | standalone | backend | proxy
 # - auto: Paper/Folia is a backend when proxy forwarding is on, else standalone. Velocity is a proxy.
 #   Fabric cannot tell, so write backend when it is behind a proxy.
@@ -48,6 +52,12 @@ consent-scopes:
 # Arbitrary parameters under 'params' are declared by each mod (e.g. zoom.max_factor).
 # By default, empty rules so server owners manually define their mod policies.
 mods:
+  # Client modules that stay OFF on every server unless the server allows them (here, or with an
+  # allow/limit entry in rules, worlds or tiers; a block there wins over this switch).
+  permit:
+    mouse_tweaks: false
+    map: false
+
   # Base rules per mod id (allow | block | limit). Example (mods v2, see docs/configuration.md):
   #
   # rules:

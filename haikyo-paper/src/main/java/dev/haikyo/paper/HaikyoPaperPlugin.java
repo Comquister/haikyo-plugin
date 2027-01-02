@@ -30,6 +30,7 @@ import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.protocol.HaikyoChannels;
 import dev.haikyo.core.session.HaikyoSessions;
 import dev.haikyo.core.session.ServerRole;
+import dev.haikyo.core.update.SelfUpdater;
 import dev.haikyo.paper.compat.PlatformCompat;
 import dev.haikyo.paper.compat.PlatformScheduler;
 import dev.haikyo.api.mods.HaikyoModsApi;
@@ -71,6 +72,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -95,6 +97,7 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
     private LuckPermsHook.Handle luckPermsHandle;
     private SvcAdapter.Handle svcHandle;
     private PlatformScheduler.CancellableTask housekeepingTask;
+    private ScheduledExecutorService autoUpdate;
     private PaperModPlatform modPlatform;
     private PaperLodWorlds lodWorlds;
     private ModsV2Service modsV2;
@@ -118,6 +121,12 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
         );
 
         registerCoreChannels();
+
+        if (cfg.autoUpdate()) {
+            this.autoUpdate = new SelfUpdater("haikyo-paper", PlatformCompat.getPluginVersion(this),
+                    Bukkit.getUpdateFolderFile().toPath().resolve(getFile().getName()))
+                    .start(getLogger()::info);
+        }
 
         // Expose HaikyoApi via both Bukkit ServicesManager and HaikyoApiProvider
         Bukkit.getServicesManager().register(HaikyoApi.class, sessions, this, ServicePriority.Normal);
@@ -304,6 +313,10 @@ public final class HaikyoPaperPlugin extends JavaPlugin implements Listener, Plu
 
     @Override
     public void onDisable() {
+        if (autoUpdate != null) {
+            autoUpdate.shutdownNow();
+            autoUpdate = null;
+        }
         if (svcHandle != null) {
             svcHandle.close();
             svcHandle = null;

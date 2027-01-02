@@ -199,6 +199,8 @@ The encoded text is:
   `own.` or `native.` from the start, then `haikyo_` if it is there. `haikyo.zoom` is `zoom` and
   `extra.haikyo_command_wheel` is `command_wheel`. The one exception is `search_mod`, which is `search`. The full id
   works too, and `block` wins if both forms are in the list. The `mods` field of the `game` query lists the ids.
+- `mouse_tweaks` and `map` work the other way round: the client keeps them off on every server until a rule for
+  them says `allow` or `limit`. A server that sends no rule for them, or no `mods_rules` at all, has them off.
 - `block` works on every module that has a switch, except two. `pack_guard` protects the player from the server's own
   resource packs. `no_ai` turns the client's AI features off, so blocking it would turn them on.
 - `params` depend on the module. `zoom` has `max_factor`, a number above 1.

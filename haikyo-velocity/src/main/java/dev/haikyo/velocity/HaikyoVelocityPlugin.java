@@ -41,6 +41,7 @@ import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.protocol.HaikyoChannels;
 import dev.haikyo.core.session.HaikyoSessions;
 import dev.haikyo.core.session.ServerRole;
+import dev.haikyo.core.update.SelfUpdater;
 import net.kyori.adventure.text.Component;
 import org.slf4j.Logger;
 
@@ -130,6 +131,12 @@ public final class HaikyoVelocityPlugin {
                 .plugin(this)
                 .build();
         server.getCommandManager().register(meta, new HaikyoVelocityCommand(this));
+
+        if (cfg.autoUpdate()) {
+            server.getPluginManager().fromInstance(this)
+                    .flatMap(container -> container.getDescription().getSource())
+                    .ifPresent(jar -> new SelfUpdater("haikyo-velocity", VERSION, jar).start(logger::info));
+        }
 
         logger.info("Haikyo Velocity proxy enabled (require-haikyo={})", cfg.requireHaikyo());
     }

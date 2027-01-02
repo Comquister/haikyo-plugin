@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::messages::{ModRule, SCOPES};
+use crate::messages::{ModRule, RuleAction, SCOPES};
 
 /// Pasta de dados que o Pumpkin dá ao plugin, como quem administra o servidor a vê.
 pub const DATA_FOLDER: &str = "plugins/data/haikyo-pumpkin";
@@ -25,6 +25,8 @@ pub struct HaikyoConfig {
     pub query_timeout_secs: u64,
     pub screenshot_ttl_secs: u64,
     pub rules: BTreeMap<String, ModRule>,
+    pub permit_mouse_tweaks: bool,
+    pub permit_map: bool,
 }
 
 impl Default for HaikyoConfig {
@@ -47,6 +49,8 @@ impl Default for HaikyoConfig {
             query_timeout_secs: 30,
             screenshot_ttl_secs: 3600,
             rules: BTreeMap::new(),
+            permit_mouse_tweaks: false,
+            permit_map: false,
         }
     }
 }
@@ -62,7 +66,7 @@ impl HaikyoConfig {
         }
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("não foi possível ler {shown}: {e}"))?;
-        let config: Self = toml::from_str(&text).map_err(|e| format!("{shown} inválido: {e}"))?;
+        let mut config: Self = toml::from_str(&text).map_err(|e| format!("{shown} inválido: {e}"))?;
         if let Some(scope) = config
             .consent_scopes
             .iter()
@@ -73,7 +77,24 @@ impl HaikyoConfig {
                 SCOPES.join(", ")
             ));
         }
+        config.apply_permits();
         Ok(config)
+    }
+
+    /// `permit_*` becomes an `allow` rule (the client keeps those modules off without one); a rule
+    /// written for the module wins.
+    pub fn apply_permits(&mut self) {
+        let permits = [
+            ("mouse_tweaks", self.permit_mouse_tweaks),
+            ("map", self.permit_map),
+        ];
+        for (id, _) in permits.into_iter().filter(|(_, on)| *on) {
+            self.rules.entry(id.to_owned()).or_insert_with(|| ModRule {
+                action: RuleAction::Allow,
+                params: BTreeMap::new(),
+                reason: None,
+            });
+        }
     }
 
     pub fn hwid_salt(&self) -> &str {

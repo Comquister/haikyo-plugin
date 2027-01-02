@@ -60,6 +60,7 @@ public final class HaikyoConfig {
     private final PermissionsConfig permissions;
     private final ModRulesConfig modRulesConfig;
     private final ModsV2Config modsV2;
+    private final boolean autoUpdate;
 
     private HaikyoConfig(
             String language,
@@ -76,7 +77,8 @@ public final class HaikyoConfig {
             VoiceConfig voice,
             PermissionsConfig permissions,
             ModRulesConfig modRulesConfig,
-            ModsV2Config modsV2
+            ModsV2Config modsV2,
+            boolean autoUpdate
     ) {
         this.language = language;
         this.configuredRole = configuredRole;
@@ -93,6 +95,7 @@ public final class HaikyoConfig {
         this.permissions = permissions;
         this.modRulesConfig = modRulesConfig;
         this.modsV2 = modsV2;
+        this.autoUpdate = autoUpdate;
     }
 
     public String language() { return language; }
@@ -132,6 +135,8 @@ public final class HaikyoConfig {
     public ModRulesConfig modRulesConfig() { return modRulesConfig; }
     /** Settings of the v2 endpoints ({@code mods.jei|map|replay|lod}). */
     public ModsV2Config modsV2() { return modsV2; }
+    /** Download the newest GitHub release for the next restart ({@code auto-update}). */
+    public boolean autoUpdate() { return autoUpdate; }
 
     public static final class WaypointMarker {
         private final String id;
@@ -312,6 +317,14 @@ public final class HaikyoConfig {
             }
         }
 
+        // The client keeps these off unless the server's rules name them; mods.rules wins.
+        Map<String, Object> permit = JsonCodec.asObject(modsMap, "permit");
+        for (String id : new String[]{"mouse_tweaks", "map"}) {
+            if (JsonCodec.asBoolean(permit, id, false) && !modRules.containsKey(id)) {
+                modRules.put(id, ModRule.allow());
+            }
+        }
+
         Map<String, Object> wpMap = JsonCodec.asObject(modsMap, "waypoints");
         boolean wpEnabled = JsonCodec.asBoolean(wpMap, "enabled", false);
         List<WaypointMarker> wpMarkers = new ArrayList<WaypointMarker>();
@@ -408,7 +421,8 @@ public final class HaikyoConfig {
                 voiceCfg,
                 permCfg,
                 ModRulesConfig.fromModsSection(Collections.unmodifiableMap(modRules), modsMap),
-                ModsV2Config.fromModsSection(modsMap)
+                ModsV2Config.fromModsSection(modsMap),
+                JsonCodec.asBoolean(root, "auto-update", true)
         );
     }
 }

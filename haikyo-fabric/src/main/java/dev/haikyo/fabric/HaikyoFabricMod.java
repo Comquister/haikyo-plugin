@@ -29,6 +29,7 @@ import dev.haikyo.core.i18n.Localization;
 import dev.haikyo.core.protocol.HaikyoChannels;
 import dev.haikyo.core.session.HaikyoSessions;
 import dev.haikyo.core.session.ServerRole;
+import dev.haikyo.core.update.SelfUpdater;
 import dev.haikyo.core.util.JsonCodec;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents;
@@ -100,6 +101,13 @@ public final class HaikyoFabricMod implements ModInitializer {
                 .getModContainer("haikyo")
                 .map(c -> c.getMetadata().getVersion().getFriendlyString())
                 .orElse("0.7.0");
+
+        if (cfg.autoUpdate()) {
+            FabricLoader.getInstance().getModContainer("haikyo")
+                    .flatMap(c -> c.getOrigin().getPaths().stream().findFirst())
+                    .filter(jar -> jar.toString().endsWith(".jar"))
+                    .ifPresent(jar -> new SelfUpdater("haikyo-fabric", modVersion, jar).start(LOGGER::info));
+        }
 
         this.sessions = new HaikyoSessions(
                 cfg,

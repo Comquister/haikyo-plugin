@@ -73,6 +73,25 @@ Other plugins can block a module for one player at runtime, see [api.md](api.md)
 
 ### Per-player effective rules (mods v2)
 
+### Modules that need permission (`mods.permit`)
+
+The Haikyo Client keeps **Mouse Tweaks** and the **map** (minimap and world map) off on every server that does not allow them, including servers without a plugin. Turn them on here:
+
+```yaml
+mods:
+  permit:
+    mouse_tweaks: true
+    map: true
+```
+
+The switch adds an `allow` rule. A rule for `mouse_tweaks` or `map` in `rules`, `worlds` or `tiers` wins, so a group can get one alone (`allow`) and a world can take it away (`block`). On PumpkinMC the keys are `permit_mouse_tweaks` and `permit_map` in `config.toml`. Without a plugin, a server sends the same `allow` rule in `haikyo:mods` ([protocol](protocol.md)).
+
+## Auto-update
+
+With `auto-update: true` (the default) the Paper, Velocity and Fabric builds check the latest GitHub release at startup and every 6 hours, download the jar of their platform, check it against the release's `SHA256SUMS.txt` and leave it for the next restart (Paper: the `update` folder; Velocity and Fabric: over the current jar). The PumpkinMC build runs sandboxed and does not update itself.
+
+## Rule order
+
 `mods.rules` is the base. Each player receives **effective** rules computed in this order:
 
 1. `mods.rules` (base);
